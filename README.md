@@ -1,42 +1,39 @@
-# Kinetica: Kinetic Automation for Mineclonia & VoxeLibre
-
-**Kinetica** brings Create-inspired mechanical power, fluid engineering, wireless & analog redstone, dynamic contraptions, and full factory automation to Mineclonia and VoxeLibre.
-
-Harness water, wind, and pressurized steam to generate Rotational Power (KU), transmit it through 3D shafts, cogwheels, gearboxes, and twistable chain drives, and power a full suite of kinetic processing and logistics machines.
-
----
-
-## Core Systems & Progression
-
-### Tier 1: Basic Kinetics (Andesite & Wood)
-* **Andesite Alloy & Casings:** Craft Andesite Alloy and right-click Wood Logs in-world to create Andesite, Copper, Gold, or Brass Casings.
-* **Hand Cranks, Big Water Wheels & Windmill Bearings:** Generate early-game kinetic power from manual cranking, flowing water, or auto-chaining Windmill Sails.
-* **3D Shafts, Cogwheels, Gearboxes, Clutches, Gearshifts & Encased Chain Drives:** Transmit power along straight runs, step speed 2x / 0.5x via diagonal Cogwheel ratios, turn 90-degree corners with Large Cogwheels or Gearboxes, relay and twist shaft axes 90 degrees along Create-style Encased Chain Drives, and sever or reverse networks with Analog-threshold Clutches and Gearshifts.
-
-### Tier 2: Heavy Industry (Iron)
-* **Mechanical Press & Basin:** Stamp Iron, Copper, Gold, and Brass ingots into Metal Sheets, finish Microchips, and auto-compact 2x2 / 3x3 recipes.
-* **Mechanical Mixer & Blaze Burner:** Blend alloys (Brass Ingots), melt Liquid Redstone Flux, and craft Blaze Cake Bases & Circuit Wafers over 3-stage Blaze Burners (Smouldering, Kindled, and Seething Blaze Cake overdrive).
-* **Mechanical Drill, Saw, Encased Fan & Crushing Wheels:** Automate tunnel bores, whole-tree felling, bulk washing/blasting/smoking/haunting, and bonus ore crushing with XP drops.
-
-### Tier 3: Fluids & Pressurized Steam (Copper)
-* **Copper Fluid Pipes, Mechanical Fluid Pumps & Multi-Block Fluid Tanks:** Move any liquid (Water, Lava, Liquid Redstone, Milk, Honey) and merge seamless 1x1, 2x2, or 3x3 Copper Fluid Tanks up to 16 blocks tall.
-* **Pressurized Steam Engines, Steam Generators & Turbines:** Mount 2-block animated Steam Engines onto heated, water-fed Copper Fluid Tanks for massive late-game power (up to 32,768 KU per engine @ 64/96 RPM), or run compact Steam Generators and Turbines.
-* **Spout:** Pour measured fluids onto items on Depots or Belts to craft Blaze Cakes, Coated Circuit Wafers, Concrete, and Mud.
-
-### Tier 4: Smart Logistics, Contraptions & Wireless Redstone (Gold / Brass)
-* **Rotation Speed Controller & Sequenced Gearshift:** Precision -512 to +512 RPM control (with Analog 0-15 Redstone scaling) and programmable 5-step kinetic sequences.
-* **Belts, Mechanical Escalators, Chutes, Funnels, Tunnels, Depots & Mechanical Arms:** Build high-throughput item factories with ghost filters, directional 3-way Brass Tunnel sorters, and articulated 5-block robotic arms.
-* **Auto Crafter (3x3), Mechanical Feeder & Deployer:** Automate crafting with ghost templates, 3x3 crop/tree/animal farming, and world interaction.
-* **Super Glue, Pistons, Mechanical Bearings, Item Vaults, Portable Interfaces, Luxury Cushions & Schematicannon:** Assemble moving contraptions, dock storage/fluid interfaces, ride cushioned seats, and construct `.mts` blueprints automatically.
-* **Wireless & Analog Redstone Suite:** Analog Lever (0-15), 2-slot wireless Redstone Links (up to 128 blocks), 8-channel handheld Linked Controller, Redstone Contact, Threshold Switch, Smart Observer, Powered Toggle Latch, Powered SR Latch, 3-in-1 Pulse Relay, and mutually-exclusive Rose Quartz Lamps.
+> ### 🚀 Version 1.0.6 — The New Era Update
+> **New Era** is a massive visual, mechanical, and stability overhaul for Kinetica. It introduces physical 3D shafts, chainable 3×3×1 Steam Turbines, Chain Drives,  Gearboxes, remodeled chutes and glue, refreshed textures, unified UIs, and major compatibility and bug fixes.
+>
+> **⚠️ Updating from v1.0.5:** If you are updating from v1.0.5, there will be huge changes in your world—including physical shafts, remodeled machinery, updated gearbox behavior, and refreshed textures. **Back up your world before updating**, and expect to adjust or re-verify some existing factory setups.
 
 ---
 
-## Documentation, Telemetry & Configuration
-* **Kinetica Engineering Guide:** Craft the Guide Book (Andesite Alloy + Book) or run `/kinetica` for the interactive manual with visual crafting, mixing, spouting, and pressing recipes.
-* **Engineer's Glasses:** Wear in your head armor slot for a live HUD showing RPM, KU stress pools, boiler levels, filter states, and Item Vault contents.
-* **Luanti Settings (`settingtypes.txt`):** Configure audio volume, RPM/network caps, Super Glue & contraption limits, Item Vault capacity, Schematicannon range, Redstone Link range, and 3D rotor render distance directly in Luanti's Settings menu.
+Welcome to the industrial revolution. **Kinetica** is a highly optimized, feature-rich engineering expansion that brings dynamic kinetic networks and automated machinery directly to your world.
 
-## Dependencies
-* **Required:** `mcl_core`, `mcl_sounds`, `mcl_formspec`, `mcl_experience`, `mcl_pistons`, `mcl_redstone`
-* **Optional:** `mcl_copper`, `mcl_deepslate`, `mcl_nether`, `mcl_raw_ores`, `mcl_honey`, `mcl_armor`, `mcl_hunger`, `mesecons`, `steampunk_blimp`
+Instead of relying on magical energy blocks, Kinetica asks you to harness actual physical rotation. Tap into the world's natural energy using Water Wheels, Windmill Bearings, and Steam Turbines, then route that rotational power across your base using Physical Shafts, Gearboxes, Chain Drives, and Belts to automate everything from mining to farming.
+
+#### ⚙️ Core Mechanics & Power Generation
+- **Kinetic Networks:** Distribute rotational power (KU) and speed (RPM) using Physical 3D Shafts 4-Way Gearboxes , and Encased Chain Drives.
+- **Wind Power:** Assemble Windmill Bearings and glue wool or sail blocks to them. The more sails you add, the more scalable rotational power you generate.
+- **Water Wheels:** Harness flowing rivers to generate your first base load of passive power. Stack them up to 10 deep!
+- **Steam Power:** Build High-Pressure Steam Generators fueled by coal and lava, and pipe steam into **3×3×1 Chainable Steam Turbines** (chainable up to 5 units) for massive late-game energy yields.
+- **Transmission Control:** Precisely manage your networks using Redstone. Use the **Clutch** to instantly sever power lines and halt downstream machines, or the **Gearshift** to reverse rotational direction.
+- **rotation speed controller:** Too slow? Use the Rotation Speed Controller to overdrive your RPM up to 16x speed, multiply your torque—just make sure you have the KU to support the friction!
+- **Creative Motor:** Test and prototype massive factory builds effortlessly with an infinite-KU motor and adjustable RPM.
+
+#### 🏭 Heavy Machinery & Automation
+- **Mechanical Drills:** Smash through stone and ores. Stack them together and they will automatically share their mined drops into a single chest!
+- **Mechanical Saws:** Fell entire trees from the bottom block, or use them to process wood and bamboo.
+- **Mechanical Presses:** Automate your crafting! Stamp iron, gold, and copper into sheets, or automatically compact 3x3 recipes.
+- **Crushing Wheels:** Place two wheels side-by-side and spin them in opposite directions to grind ores into bonus yields and XP orbs!
+- **Encased Fans:** Blow or suck air to move entities, or wash, blast, smoke, and haunt items by blowing air through water, lava, or fire.
+- **Mechanical Feeders:** Fully automate your farms. Feeders will auto-till soil, plant seeds/saplings, harvest mature crops, and even breed or feed your animals!
+
+#### 📦 Precision Logistics
+- **Mechanical Belts:** Transport items visually across your factory.
+- **Chutes & Smart Chutes:** Remodeled with a larger profile and diagonal support to drop items cleanly into inventories, with Smart Chutes for precision sorting.
+- **Funnels & Smart Funnels:** Extract and insert items sideways onto belts.
+- **Fluid Pipes:** Pump and route liquids across your factory with clean pipe clearing and full **Dynamic Liquid** compatibility.
+- **Item Vaults:** Build massive iron-reinforced multi-block storage vaults that automatically balance their contents for your automation lines.
+
+#### 🛠️ Gadgets & Contraptions
+- **Mechanical Pistons & Bearings:** Push, pull, and rotate entire glued structures. Attach extension poles to push contraptions up to 32 blocks away, or spin active drills, saws, and feeders on rotating assemblies.
+- **Super Glue:** Right-click to draw a 3D green selection box and glue blocks together into moving contraptions, with customizable glue limits in settings.
+- **Kinetic Engineer's Glasses:** Equip these 3D glasses in your head armor slot—or combine them with helmets—to see a live HUD displaying network stress, machine RPM, and storage levels.
