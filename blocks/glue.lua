@@ -8,9 +8,9 @@ local modpath = core.get_modpath(modname) or ""
 -- TOP CONFIGURATION SECTION
 -- ============================================================================
 local CONFIG = {
-    MAX_GLUE_SPAN         = 32,
-    MAX_GLUE_VOLUME       = 2048,
-    SUPER_GLUE_USES       = 250,
+    MAX_GLUE_SPAN         = (kinetica.api and kinetica.api.settings and kinetica.api.settings.get_int("kinetica_glue_max_span", 32, 4, 64)) or 32,
+    MAX_GLUE_VOLUME       = (kinetica.api and kinetica.api.settings and kinetica.api.settings.get_int("kinetica_glue_max_volume", 2048, 16, 16384)) or 2048,
+    SUPER_GLUE_USES       = (kinetica.api and kinetica.api.settings and kinetica.api.settings.get_int("kinetica_glue_uses", 250, 25, 2000)) or 250,
     MAX_TILE_RENDER_SPAN  = 12,
     BOX_PAD               = 0.015,
     VISIBILITY_CHECK_SEC  = 0.20,
@@ -100,15 +100,6 @@ end
 -- =========================================================
 local function get_base_canvas_tex()
     return file_exists(CONFIG.FALLBACK_BASE_TEX) and CONFIG.FALLBACK_BASE_TEX or "default_stone.png"
-end
-
-local function build_single_cell_tile(hex_color, fill_alpha, border_alpha)
-    if file_exists(CONFIG.TEX_CUSTOM_GLUE_BOX) then return "(" .. CONFIG.TEX_CUSTOM_GLUE_BOX .. "\\^[resize\\:16x16)" end
-    local b = get_base_canvas_tex()
-    local fill = "(" .. b .. "\\^[resize\\:16x16\\^[colorize\\:" .. hex_color .. "\\:255\\^[opacity\\:" .. tostring(fill_alpha or 55) .. ")"
-    local h_bar = "(" .. b .. "\\^[resize\\:16x1\\^[colorize\\:" .. hex_color .. "\\:255\\^[opacity\\:" .. tostring(border_alpha or 210) .. ")"
-    local v_bar = "(" .. b .. "\\^[resize\\:1x16\\^[colorize\\:" .. hex_color .. "\\:255\\^[opacity\\:" .. tostring(border_alpha or 210) .. ")"
-    return "([combine:16x16:0,0=" .. fill .. ":0,0=" .. h_bar .. ":0,15=" .. h_bar .. ":0,0=" .. v_bar .. ":15,0=" .. v_bar .. ")"
 end
 
 local function build_single_cell_tile(hex_color, fill_alpha, border_alpha)

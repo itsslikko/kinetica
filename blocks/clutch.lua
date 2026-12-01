@@ -1,25 +1,18 @@
+-- kinetica/blocks/clutch.lua
+-- Remodeled Clutch with recessed 3D casing, 2 independent 3D half-shafts, and Analog 1-15 threshold.
 kinetica = kinetica or {}
 
 -- ============================================================================
--- CLUTCH CONFIGURATION
+-- TOP CONFIGURATION SECTION
 -- ============================================================================
 local CONFIG = {
-    FRICTION_FINE_KU = 1,
-    MAX_RPM_CAP      = 3072,
-    TIMER_INTERVAL   = 0.5,
-    PLAY_CLICK_SOUND = true,
-    ANIM_TIERS = {
-        { name = "crawl",  max_rpm = 5,    length = 0.85 },
-        { name = "slow",   max_rpm = 15,   length = 0.48 },
-        { name = "medium", max_rpm = 63,   length = 0.24 },
-        { name = "fast",   max_rpm = 255,  length = 0.11 },
-        { name = "hyper",  max_rpm = 1024, length = 0.05 },
-        { name = "ultra",  max_rpm = 3072, length = 0.03 },
-    },
-    HIDE_INFOTEXT_WITHOUT_GLASSES = false,
-    TEX_CASING        = "kinetica_andisite_casing.png",
-    TEX_SIDE_SHEET    = "clutch_side.png", 
-    TEX_SHAFT_OVERLAY = "kinetica_shaft_connecting_overlay.png",
+    FRICTION_FINE_KU              = 1,
+    TIMER_INTERVAL                = 0.5,
+    PLAY_CLICK_SOUND              = true,
+    HIDE_INFOTEXT_WITHOUT_GLASSES = (kinetica.api and kinetica.api.settings and kinetica.api.settings.get_bool("kinetica_hide_infotext_without_glasses", false)) or false,
+
+    TEX_PORT       = "kinetica_gear_box_gear_side.png",
+    TEX_SIDE_SHEET = "clutch_side.png",
 }
 
 kinetica.CLUTCH_FINE_KU = CONFIG.FRICTION_FINE_KU
@@ -40,94 +33,53 @@ function kinetica.is_clutch(name)
     return name == CLUTCH_IDLE or string.sub(name, 1, #CLUTCH_IDLE + 1) == (CLUTCH_IDLE .. "_")
 end
 
-local function has_redstone_signal(pos)
-    if not pos then return false end
-    local vpos = vector.new(pos.x, pos.y, pos.z)
+local function get_clutch_threshold(pos)
+    local t = core.get_meta(pos):get_int("rs_threshold")
+    if t < 1 or t > 15 then return 1 end
+    return t
+end
 
-    -- 1. Check for strong power (e.g., a lever attached directly to the block)
-    if mesecons and mesecons.is_powered then
-        if mesecons.is_powered(vpos) then return true end
+local function get_redstone_strength(pos)
+    if not pos then return 0 end
+    if kinetica.api and kinetica.api.redstone and kinetica.api.redstone.get_signal_strength then
+        return kinetica.api.redstone.get_signal_strength(pos)
     end
-
+    local vpos = vector.new(pos.x, pos.y, pos.z)
+    if mesecons and mesecons.is_powered and mesecons.is_powered(vpos) then
+        return 15
+    end
     if mcl_redstone then
+        local max_p = 0
         local ok, pwr = pcall(mcl_redstone.get_power, vpos)
-        if ok and type(pwr) == "number" and pwr > 0 then return true end
+        if ok and type(pwr) == "number" and pwr > max_p then max_p = pwr end
         for _, d in ipairs(ADJ_DIRS) do
             local np = vector.new(pos.x + d.x, pos.y + d.y, pos.z + d.z)
             local node = core.get_node(np)
-            -- Only react to adjacent redstone blocks that are actively emitting
             if core.get_item_group(node.name, "redstone") > 0 then
-                 local ok2, pwr2 = pcall(mcl_redstone.get_power, np)
-                 if ok2 and type(pwr2) == "number" and pwr2 > 0 then return true end
+                local ok2, pwr2 = pcall(mcl_redstone.get_power, np)
+                if ok2 and type(pwr2) == "number" and pwr2 > max_p then max_p = pwr2 end
             end
         end
+        return max_p
     end
-    
-    return false
+    return 0
 end
 
--- This is explicitly called by your new api.lua solver intercept
+local function has_redstone_signal(pos)
+    if not pos then return false, 0, 1 end
+    local strength  = get_redstone_strength(pos)
+    local threshold = get_clutch_threshold(pos)
+    return (strength >= threshold), strength, threshold
+end
+
 function kinetica.clutch_has_redstone(pos)
     if not pos then return false end
-    local live = has_redstone_signal(pos)
-    core.get_meta(pos):set_int("last_rs", live and 1 or 0)
+    local live, strength = has_redstone_signal(pos)
+    local meta = core.get_meta(pos)
+    meta:set_int("last_rs", live and 1 or 0)
+    meta:set_int("last_rs_strength", strength)
     return live
 end
-
-local function get_anim_tier_name(rpm)
-    local clamped = math.min(CONFIG.MAX_RPM_CAP, math.max(0, rpm or 0))
-    for _, tier in ipairs(CONFIG.ANIM_TIERS) do
-        if clamped <= tier.max_rpm then return tier.name end
-    end
-    return CONFIG.ANIM_TIERS[#CONFIG.ANIM_TIERS].name
-end
-
-local function format_clutch_glasses_info(pos, node)
-    local meta      = core.get_meta(pos)
-    local rpm       = meta:get_float("rpm")
-    local supply_ku = meta:get_int("network_supply_ku")
-    local avail_ku  = meta:get_int("rotational_power")
-    local powered   = has_redstone_signal(pos)
-    local now       = math.floor(core.get_gametime())
-    local is_active = (supply_ku > 0 and rpm > 0 and now < meta:get_int("lit_until"))
-
-    local state = powered and "DISENGAGED (Network Severed)" or (is_active and "ENGAGED (Transmitting)" or "IDLE")
-
-    return table.concat({
-        "=== KINETIC GLASSES TELEMETRY ===",
-        "Block:    Clutch",
-        "State:    " .. state,
-        string.format("Redstone: %s", powered and "POWERED" or "UNPOWERED"),
-        string.format("Speed:    %.1f RPM", (is_active and not powered) and rpm or 0),
-        string.format("Power:    %d / %d KU Avail (-%d KU Fine)", (is_active and not powered) and avail_ku or 0, supply_ku, CONFIG.FRICTION_FINE_KU),
-    }, "\n")
-end
-
-kinetica._glasses_formatters = kinetica._glasses_formatters or {}
-kinetica._glasses_formatters[CLUTCH_IDLE] = format_clutch_glasses_info
-
-local function make_clutch_end_texture(reverse, anim_length)
-    local casing = CONFIG.TEX_CASING
-    local shaft  = CONFIG.TEX_SHAFT_OVERLAY
-    local f0 = "(" .. casing .. "^(" .. shaft .. "\\^[sheet\\:1x4\\:0,0))"
-    local f1 = "(" .. casing .. "^(" .. shaft .. "\\^[sheet\\:1x4\\:0,1))"
-    local f2 = "(" .. casing .. "^(" .. shaft .. "\\^[sheet\\:1x4\\:0,2))"
-    local f3 = "(" .. casing .. "^(" .. shaft .. "\\^[sheet\\:1x4\\:0,3))"
-
-    local strip = reverse 
-        and "[combine:16x64:0,0=" .. f0 .. ":0,16=" .. f3 .. ":0,32=" .. f2 .. ":0,48=" .. f1
-        or  "[combine:16x64:0,0=" .. f0 .. ":0,16=" .. f1 .. ":0,32=" .. f2 .. ":0,48=" .. f3
-
-    return {
-        name = strip,
-        animation = { type = "vertical_frames", aspect_w = 16, aspect_h = 16, length = anim_length or 0.4 },
-    }
-end
-
--- 2-Frame Static Side Sheet (1x2): Frame 0 = ENGAGED, Frame 1 = DISENGAGED
-local side_off_tex = CONFIG.TEX_SIDE_SHEET .. "^[sheet:1x2:0,0"
-local side_on_tex  = CONFIG.TEX_SIDE_SHEET .. "^[sheet:1x2:0,1"
-local idle_end     = CONFIG.TEX_CASING .. "^(" .. CONFIG.TEX_SHAFT_OVERLAY .. "^[sheet:1x4:0,0)"
 
 local function get_canonical_clutch_param2(dir)
     if kinetica.get_canonical_shaft_param2 then
@@ -137,56 +89,99 @@ local function get_canonical_clutch_param2(dir)
     return 0
 end
 
+local function sync_clutch_rotors(pos, node, powered, rpm, spin_dir)
+    if not (kinetica.rotors and kinetica.rotors.sync_stubs) then return end
+    node = node or raw_get_node(pos)
+    local ax = core.facedir_to_dir(node.param2 or 0) or {x = 0, y = 0, z = 1}
+    local f_pos, f_neg
+    if math.abs(ax.y) > 0 then f_pos, f_neg = "py", "ny"
+    elseif math.abs(ax.x) > 0 then f_pos, f_neg = "px", "nx"
+    else f_pos, f_neg = "pz", "nz" end
+
+    local active_rpm  = (not powered and rpm and rpm > 0) and rpm or 0
+    local active_spin = (active_rpm > 0) and (spin_dir ~= 0 and spin_dir or 1) or 0
+    kinetica.rotors.sync_stubs(pos, CLUTCH_IDLE, {
+        {face = f_pos, rpm = active_rpm, spin = active_spin},
+        {face = f_neg, rpm = active_rpm, spin = active_spin},
+    })
+end
+
+local function format_clutch_glasses_info(pos, node)
+    local meta      = core.get_meta(pos)
+    local rpm       = meta:get_float("rpm")
+    local supply_ku = meta:get_int("network_supply_ku")
+    local avail_ku  = meta:get_int("rotational_power")
+    local powered, strength, thresh = has_redstone_signal(pos)
+    local now       = math.floor(core.get_gametime())
+    local is_active = (supply_ku > 0 and rpm > 0 and now <= meta:get_int("lit_until") and meta:get_int("network_overstressed") == 0)
+
+    local state = powered and "DISENGAGED (Network Severed)" or (is_active and "ENGAGED (Transmitting)" or "IDLE")
+    local T = kinetica.api and kinetica.api.telemetry
+    if not T then return "" end
+
+    return table.concat({
+        "┌─ ENGINEER'S GLASSES ──────────────",
+        "│  Block: Clutch",
+        "│  ● STATE: " .. state,
+        "├─ KINETIC NETWORK ─────────────────",
+        T.kv_row("Speed",    string.format("%.1f RPM", (is_active and not powered) and rpm or 0)),
+        T.kv_row("Stress",   string.format("-%d KU Fine (%d / %d KU Avail)", CONFIG.FRICTION_FINE_KU, (is_active and not powered) and avail_ku or 0, supply_ku)),
+        "├─ REDSTONE ────────────────────────",
+        T.kv_row("Signal",   string.format("%d / 15 (Trips >= %d)", strength, thresh)),
+        "└───────────────────────────────────",
+    }, "\n")
+end
+
+if kinetica.api and kinetica.api.telemetry then
+    kinetica.api.telemetry.register_formatter(CLUTCH_IDLE, format_clutch_glasses_info)
+end
+
 local function update_clutch_node(pos, reason_text)
     local node = raw_get_node(pos)
     if not kinetica.is_clutch(node.name) then return end
 
     local meta      = core.get_meta(pos)
-    local powered   = kinetica.clutch_has_redstone(pos)
+    local powered, strength, thresh = has_redstone_signal(pos)
+    meta:set_int("last_rs", powered and 1 or 0)
+    meta:set_int("last_rs_strength", strength)
+
     local rpm       = meta:get_float("rpm")
     local supply_ku = meta:get_int("network_supply_ku")
     local avail_ku  = meta:get_int("rotational_power")
     local spin_dir  = meta:get_int("spin_dir")
     local now       = math.floor(core.get_gametime())
-    local is_active = (supply_ku > 0 and rpm > 0 and now < meta:get_int("lit_until"))
+    local is_active = (supply_ku > 0 and rpm > 0 and now <= meta:get_int("lit_until") and meta:get_int("network_overstressed") == 0)
 
     local axis_vec = core.facedir_to_dir(node.param2 or 0) or {x = 0, y = 0, z = 1}
-    local canon_p2 = get_canonical_clutch_param2({
-        x = math.abs(axis_vec.x), y = math.abs(axis_vec.y), z = math.abs(axis_vec.z),
-    })
-
-    local target = powered and CLUTCH_ON_IDLE or CLUTCH_IDLE
-    
-    -- Only animate if the clutch is unpowered (engaged)
-    if is_active and not powered then
-        local dir_tag = (spin_dir == 1) and "cw" or "ccw"
-        local tier    = get_anim_tier_name(rpm)
-        local cand    = string.format("kinetica:clutch_off_%s_%s", tier, dir_tag)
-        if core.registered_nodes[cand] then
-            target = cand
-        end
-    end
+    local canon_p2 = get_canonical_clutch_param2({x = math.abs(axis_vec.x), y = math.abs(axis_vec.y), z = math.abs(axis_vec.z)})
+    local target   = powered and CLUTCH_ON_IDLE or CLUTCH_IDLE
 
     if node.name ~= target or node.param2 ~= canon_p2 then
         raw_swap_node(pos, {name = target, param2 = canon_p2})
-        node.name   = target
-        node.param2 = canon_p2
+        node = {name = target, param2 = canon_p2}
     end
 
+    sync_clutch_rotors(pos, node, powered, is_active and rpm or 0, spin_dir)
+
     meta:set_string("glasses_info", format_clutch_glasses_info(pos, node))
+    local rs_tag = (thresh > 1 or strength > 0) and string.format(" [RS %d/15, Trips>=%d]", strength, thresh) or ""
     if CONFIG.HIDE_INFOTEXT_WITHOUT_GLASSES then
         meta:set_string("infotext", "")
     elseif reason_text then
         meta:set_string("infotext", reason_text)
     elseif powered then
-        meta:set_string("infotext", "Clutch: DISENGAGED (Output: 0 RPM)")
+        meta:set_string("infotext", "Clutch: DISENGAGED (Output: 0 RPM)" .. rs_tag)
     elseif is_active then
         meta:set_string("infotext", string.format(
-            "Clutch: ENGAGED (%d KU avail / %d KU total | -%d KU Fine | %s RPM)",
-            avail_ku, supply_ku, CONFIG.FRICTION_FINE_KU, kinetica.format_rpm and kinetica.format_rpm(rpm) or tostring(rpm)
+            "Clutch: ENGAGED (%s KU avail / %s KU total | -%d KU Fine | %s RPM)%s",
+            kinetica.format_int and kinetica.format_int(avail_ku) or tostring(avail_ku),
+            kinetica.format_int and kinetica.format_int(supply_ku) or tostring(supply_ku),
+            CONFIG.FRICTION_FINE_KU,
+            kinetica.format_rpm and kinetica.format_rpm(rpm) or tostring(rpm),
+            rs_tag
         ))
     else
-        meta:set_string("infotext", string.format("Clutch: Idle (-%d KU Fine)", CONFIG.FRICTION_FINE_KU))
+        meta:set_string("infotext", string.format("Clutch: Idle (-%d KU Fine)%s", CONFIG.FRICTION_FINE_KU, rs_tag))
     end
 end
 kinetica.update_clutch_node = update_clutch_node
@@ -196,7 +191,7 @@ local function play_clutch_click(pos, meta)
     local now_us = core.get_us_time and core.get_us_time() or 0
     if now_us - meta:get_int("last_sfx_us") < 150000 then return end
     meta:set_int("last_sfx_us", now_us)
-    core.sound_play("default_place_node_metal", {pos = pos, gain = 0.35, max_hear_distance = 12}, true)
+    kinetica.api.sound.play_once("default_place_node_metal", {pos = pos, gain = 0.35, max_hear_distance = 12})
 end
 
 local function refresh_clutch_network(pos)
@@ -204,8 +199,7 @@ local function refresh_clutch_network(pos)
         kinetica.update_network(pos)
         for _, d in ipairs(ADJ_DIRS) do
             local np = {x = pos.x + d.x, y = pos.y + d.y, z = pos.z + d.z}
-            local nn = raw_get_node(np)
-            if kinetica.is_kinetic_node and kinetica.is_kinetic_node(nn.name) then
+            if kinetica.is_kinetic_node and kinetica.is_kinetic_node(raw_get_node(np).name) then
                 kinetica.update_network(np)
             end
         end
@@ -219,15 +213,47 @@ local function on_clutch_redstone_change(pos)
         if not kinetica.is_clutch(raw_get_node(p).name) then return end
         local meta      = core.get_meta(p)
         local was_pwred = (meta:get_int("last_rs") == 1)
-        local now_pwred = has_redstone_signal(p)
+        local was_str   = meta:get_int("last_rs_strength")
+        local now_pwred, now_str = has_redstone_signal(p)
         meta:set_int("last_rs", now_pwred and 1 or 0)
-        
+        meta:set_int("last_rs_strength", now_str)
         if was_pwred ~= now_pwred then
             play_clutch_click(p, meta)
-            -- Crucial: Triggers network pathfinder to split/reconnect network immediately 
             refresh_clutch_network(p)
+        elseif was_str ~= now_str then
+            update_clutch_node(p)
         end
     end)
+end
+kinetica.on_clutch_redstone_change = on_clutch_redstone_change
+
+if kinetica.api and kinetica.api.redstone and kinetica.api.redstone.register_consumer then
+    kinetica.api.redstone.register_consumer(kinetica.is_clutch, on_clutch_redstone_change)
+end
+
+local function on_clutch_rightclick(pos, node, clicker, itemstack, pointed_thing)
+    if not clicker or not clicker:is_player() then return itemstack end
+    if itemstack and not itemstack:is_empty() then
+        local wname = itemstack:get_name()
+        if core.registered_nodes[wname] then
+            return core.item_place_node(itemstack, clicker, pointed_thing)
+        end
+        return itemstack
+    end
+    local pname = clicker:get_player_name()
+    if core.is_protected(pos, pname) then
+        core.record_protection_violation(pos, pname)
+        return itemstack
+    end
+    local meta  = core.get_meta(pos)
+    local cur   = get_clutch_threshold(pos)
+    local sneak = clicker:get_player_control().sneak
+    local nxt   = sneak and ((cur <= 1) and 15 or (cur - 1)) or ((cur >= 15) and 1 or (cur + 1))
+    meta:set_int("rs_threshold", nxt)
+    play_clutch_click(pos, meta)
+    refresh_clutch_network(pos)
+    core.chat_send_player(pname, string.format("[Kinetica] Clutch Analog Threshold set to >= %d / 15", nxt))
+    return itemstack
 end
 
 local function place_clutch(itemstack, placer, pointed_thing)
@@ -237,104 +263,114 @@ local function place_clutch(itemstack, placer, pointed_thing)
         y = pointed_thing.above.y - pointed_thing.under.y,
         z = pointed_thing.above.z - pointed_thing.under.z,
     }
-    local param2 = get_canonical_clutch_param2(diff)
-    return core.item_place_node(itemstack, placer, pointed_thing, param2)
+    return core.item_place_node(itemstack, placer, pointed_thing, get_canonical_clutch_param2(diff))
 end
+
+local CLUTCH_BOX = {type = "fixed", fixed = {{-8/16, -8/16, -7/16, 8/16, 8/16, 7/16}}}
+local FULL_BOX   = {type = "fixed", fixed = {-0.5, -0.5, -0.5, 0.5, 0.5, 0.5}}
+local side_off   = CONFIG.TEX_SIDE_SHEET .. "^[sheet:1x2:0,0"
+local side_on    = CONFIG.TEX_SIDE_SHEET .. "^[sheet:1x2:0,1"
+local end_tex    = CONFIG.TEX_PORT
 
 local base_groups   = {pickaxey = 1, handy = 1, kinetic_receiver = 1, kinetica_clutch = 1}
 local active_groups = {pickaxey = 1, handy = 1, kinetic_receiver = 1, kinetica_clutch = 1, not_in_creative_inventory = 1}
 
-local function register_clutch_variant(name, side_tile, back_tile, front_tile, is_base)
+local function register_clutch_node(name, side_tile, is_base)
     core.register_node(name, {
-        description = is_base and "Clutch (Stops rotation when powered by Redstone)" or "Clutch",
-        tiles = {side_tile, side_tile, side_tile, side_tile, back_tile, front_tile},
-        paramtype2 = "facedir",
-        is_ground_content = false,
-        on_place = is_base and place_clutch or nil,
-        drop = is_base and nil or CLUTCH_IDLE,
-        groups = is_base and base_groups or active_groups,
-        _mcl_hardness = 2.5,
+        description           = is_base and "Clutch (Stops rotation when Redstone >= Threshold | Empty-Hand R-Click to tune 1-15)" or "Clutch",
+        drawtype              = "nodebox",
+        node_box              = CLUTCH_BOX,
+        selection_box         = FULL_BOX,
+        collision_box         = FULL_BOX,
+        paramtype             = "light",
+        paramtype2            = "facedir",
+        sunlight_propagates   = true,
+        is_ground_content     = false,
+        tiles                 = {side_tile, side_tile, side_tile, side_tile, end_tex, end_tex},
+        on_place              = is_base and place_clutch or nil,
+        on_rightclick         = on_clutch_rightclick,
+        drop                  = is_base and nil or CLUTCH_IDLE,
+        groups                = is_base and base_groups or active_groups,
+        _mcl_hardness         = 2.5,
         _mcl_blast_resistance = 3.0,
-        sounds = mcl_sounds and mcl_sounds.node_sound_metal_defaults and mcl_sounds.node_sound_metal_defaults() or nil,
-        _mcl_redstone = {
+        sounds                = mcl_sounds and mcl_sounds.node_sound_metal_defaults and mcl_sounds.node_sound_metal_defaults() or nil,
+        _mcl_redstone         = {
             connects_to = function() return true end,
-            update = function(pos) on_clutch_redstone_change(pos) end,
+            update      = function(pos) on_clutch_redstone_change(pos) end,
         },
         on_construct = is_base and function(pos)
             local meta = core.get_meta(pos)
-            meta:set_int("last_rs", has_redstone_signal(pos) and 1 or 0)
+            meta:set_int("rs_threshold", 1)
+            local pwr, str = has_redstone_signal(pos)
+            meta:set_int("last_rs", pwr and 1 or 0)
+            meta:set_int("last_rs_strength", str)
             update_clutch_node(pos)
             core.get_node_timer(pos):start(CONFIG.TIMER_INTERVAL)
-            if kinetica.schedule_network_update then
-                kinetica.schedule_network_update(pos)
-            end
+            if kinetica.schedule_network_update then kinetica.schedule_network_update(pos) end
         end or nil,
+        on_destruct = function(pos)
+            if kinetica.rotors then kinetica.rotors.clear(pos) end
+        end,
         after_dig_node = function(pos)
+            if kinetica.rotors then kinetica.rotors.clear(pos) end
             if kinetica.schedule_network_update then kinetica.schedule_network_update(pos) end
         end,
         on_timer = function(pos)
             local meta      = core.get_meta(pos)
             local was_pwred = (meta:get_int("last_rs") == 1)
-            local now_pwred = has_redstone_signal(pos)
-            
+            local now_pwred, now_str = has_redstone_signal(pos)
             if was_pwred ~= now_pwred then
                 meta:set_int("last_rs", now_pwred and 1 or 0)
+                meta:set_int("last_rs_strength", now_str)
                 play_clutch_click(pos, meta)
                 refresh_clutch_network(pos)
                 return true
             end
-
             local now = math.floor(core.get_gametime())
             if now < meta:get_int("lit_until") then
                 update_clutch_node(pos)
                 return true
             end
-            
             if kinetica.update_network then kinetica.update_network(pos) end
-            
             if math.floor(core.get_gametime()) < meta:get_int("lit_until") then
                 update_clutch_node(pos)
                 return true
             end
-            
             if kinetica.set_node_idle then
                 kinetica.set_node_idle(pos, raw_get_node(pos))
             end
+            update_clutch_node(pos)
             return true
         end,
     })
 end
 
--- Idle Variants (Frame 0 = ENGAGED, Frame 1 = DISENGAGED)
-register_clutch_variant(CLUTCH_IDLE,    side_off_tex, idle_end, idle_end, true)
-register_clutch_variant(CLUTCH_ON_IDLE, side_on_tex,  idle_end, idle_end, false)
+register_clutch_node(CLUTCH_IDLE,    side_off, true)
+register_clutch_node(CLUTCH_ON_IDLE, side_on,  false)
 
--- Active Variants (Only spawn when redstone is OFF)
-for _, tier in ipairs(CONFIG.ANIM_TIERS) do
-    local e_cw  = make_clutch_end_texture(false, tier.length)
-    local e_ccw = make_clutch_end_texture(true,  tier.length)
-
-    register_clutch_variant(string.format("kinetica:clutch_off_%s_cw",  tier.name), side_off_tex, e_ccw, e_cw,  false)
-    register_clutch_variant(string.format("kinetica:clutch_off_%s_ccw", tier.name), side_off_tex, e_cw,  e_ccw, false)
+for _, tier in ipairs({"crawl", "slow", "medium", "fast", "hyper", "ultra"}) do
+    core.register_alias(string.format("kinetica:clutch_off_%s_cw",  tier), CLUTCH_IDLE)
+    core.register_alias(string.format("kinetica:clutch_off_%s_ccw", tier), CLUTCH_IDLE)
 end
 
 core.register_lbm({
-    label             = "Wake kinetica Clutches on chunk load",
+    label             = "Wake kinetica Clutches & 3D rotors on chunk load",
     name              = "kinetica:wake_clutches_lbm",
     nodenames         = {"group:kinetica_clutch"},
     run_at_every_load = true,
     action = function(pos)
+        update_clutch_node(pos)
         local timer = core.get_node_timer(pos)
         if not timer:is_started() then timer:start(CONFIG.TIMER_INTERVAL) end
     end,
 })
 
--- Matches standard mechanics: Redstone, Shaft, and Casing
+local redstone = core.registered_items["mcl_redstone:redstone"] and "mcl_redstone:redstone" or "mesecons:redstone"
 core.register_craft({
     output = CLUTCH_IDLE,
     recipe = {
-        {"", "mcl_redstone:redstone", ""},
+        {"",               redstone,                   ""},
         {"kinetica:shaft", "kinetica:andesite_casing", "kinetica:shaft"},
-        {"", "", ""}
+        {"",               "",                         ""},
     },
 })

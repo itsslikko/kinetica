@@ -10,21 +10,26 @@ local CONFIG = {
     KU_PER_RPM                    = 4,
     MIN_DEMAND_KU                 = 16,
     MAX_DEMAND_KU                 = 512,
+    MAX_RPM_CAP                   = 3072,
     RPM_SPEED_EXPONENT            = 1.00,
     STACK_TIME_LOG_FACTOR         = 0.14,
     TIMER_INTERVAL                = 0.10,
     MAX_BATCH_SIZE                = 64,
     MAX_STROKE_OFFSET             = 0.75,
+    BASIN_STROKE_OFFSET_2         = 1.32,  -- Plunges ram deep INSIDE Basin 2 blocks below
+    BASIN_STROKE_OFFSET_1         = 0.40,  -- Plunges ram INSIDE Basin 1 block below
     TEX_STONE_FALLBACK            = "default_stone.png",
     TEX_IRON_FALLBACK             = "create_mechanical_press_head.png",
     TEX_WOOD_FALLBACK             = "create_mechanical_press_head.png",
     TEX_SHAFT_OVERLAY             = "kinetica_shaft_connecting_overlay.png",
 }
 
-local IDLE_NAME     = "kinetica:mechanical_press"
-local ACTIVE_NAME   = "kinetica:mechanical_press_active"
-local RAM_MESH_NAME = "kinetica:mechanical_press_ram_mesh"
-local ENTITY_NAME   = "kinetica:mechanical_press_ram"
+local IDLE_NAME         = "kinetica:mechanical_press"
+local HOUSING_IDLE_NAME = "kinetica:mechanical_press_housing"
+local ACT_CW            = "kinetica:mechanical_press_active_cw"
+local ACT_CCW           = "kinetica:mechanical_press_active_ccw"
+local RAM_MESH_NAME     = "kinetica:mechanical_press_ram_mesh"
+local ENTITY_NAME       = "kinetica:mechanical_press_ram"
 
 local PRESS_STATE = {}
 
@@ -47,7 +52,54 @@ local WOOD_TEX   = resolve_node_texture("mcl_core:wood",        CONFIG.TEX_WOOD_
 local CASING_TEX = STONE_TEX .. "^[multiply:#7c858c"
 local DARK_TEX   = STONE_TEX .. "^[multiply:#454a4f"
 local RAM_TEX    = IRON_TEX  .. "^[multiply:#b0b8c0"
-local AXLE_TEX   = CASING_TEX .. "^(" .. CONFIG.TEX_SHAFT_OVERLAY .. "^[sheet:1x4:0,0)"
+local AXLE_IDLE  = CASING_TEX .. "^(" .. CONFIG.TEX_SHAFT_OVERLAY .. "^[sheet:1x4:0,0)"
+
+local function make_press_axle_anim(reverse, anim_length)
+    local bg = STONE_TEX
+    local ov = CONFIG.TEX_SHAFT_OVERLAY
+    local bg_strip = "[combine:16x64:0,0=" .. bg .. ":0,16=" .. bg .. ":0,32=" .. bg .. ":0,48=" .. bg
+    local ov_strip = ov
+    if reverse then
+        ov_strip = "[combine:16x64" ..
+            ":0,0="  .. ov .. "\\^[sheet\\:1x4\\:0,0" ..
+            ":0,16=" .. ov .. "\\^[sheet\\:1x4\\:0,3" ..
+            ":0,32=" .. ov .. "\\^[sheet\\:1x4\\:0,2" ..
+            ":0,48=" .. ov .. "\\^[sheet\\:1x4\\:0,1"
+    end
+    return {
+        name = "(" .. bg_strip .. "^[multiply:#7c858c)^(" .. ov_strip .. ")",
+        animation = {
+            type     = "vertical_frames",
+            aspect_w = 16,
+            aspect_h = 16,
+            length   = anim_length or 0.24,
+        },
+    }
+end
+
+local function make_press_tiles_anim(reverse, anim_length)
+    local a_cw  = make_press_axle_anim(reverse, anim_length)
+    local a_ccw = make_press_axle_anim(not reverse, anim_length)
+    return {CASING_TEX, DARK_TEX, a_cw, a_ccw, a_cw, a_ccw}
+end
+
+local function get_active_press_node_name(rpm, spin_dir)
+    local tiers = kinetica.api and kinetica.api.registration and kinetica.api.registration.ANIM_TIERS
+    local dir_tag = (spin_dir == -1) and "ccw" or "cw"
+    if tiers then
+        local clamped = math.min(CONFIG.MAX_RPM_CAP, math.max(0, rpm or 0))
+        local tier_name = tiers[#tiers].name
+        for _, tier in ipairs(tiers) do
+            if clamped <= tier.max_rpm then
+                tier_name = tier.name
+                break
+            end
+        end
+        local cand = IDLE_NAME .. "_" .. tier_name .. "_" .. dir_tag
+        if core.registered_nodes[cand] then return cand end
+    end
+    return (dir_tag == "cw") and ACT_CW or ACT_CCW
+end
 
 local function ensure_sheet_item(name, desc, base_ingot, color_hex)
     if core.registered_items[name] then return end
@@ -97,8 +149,6 @@ local function play_press_stamp_sound(pos)
     core.sound_play(PRESS_SOUND_NAME, {pos = pos, gain = 0.85, pitch = 0.75 + math.random() * 0.10, max_hear_distance = 16}, true)
 end
 
--- NOTE: DEFAULT_PRESS_RECIPES removed! Handled cleanly via api.lua and recipes.lua now!
-
 local function get_pressing_recipe_for_stack(stack)
     if not stack or stack:is_empty() then return nil end
     local name  = stack:get_name()
@@ -111,14 +161,20 @@ local function get_pressing_recipe_for_stack(stack)
     return nil
 end
 
+-- Recessed side housing with extruded 3D side axle hubs protruding to ±8/16
 local PRESS_HOUSING_BOXES = {
     {-8/16,  4/16, -8/16,  8/16,  8/16,  8/16},
-    {-8/16, -6/16, -8/16, -5/16,  4/16, -5/16},
-    { 5/16, -6/16, -8/16,  8/16,  4/16, -5/16},
-    {-8/16, -6/16,  5/16, -5/16,  4/16,  8/16},
-    { 5/16, -6/16,  5/16,  8/16,  4/16,  8/16},
+    {-7/16, -6/16, -7/16, -4.5/16, 4/16, -4.5/16},
+    { 4.5/16, -6/16, -7/16,  7/16,  4/16, -4.5/16},
+    {-7/16, -6/16,  4.5/16, -4.5/16, 4/16,  7/16},
+    { 4.5/16, -6/16,  4.5/16,  7/16,  4/16,  7/16},
     {-7/16, -8/16, -7/16,  7/16, -5/16,  7/16},
-    {-5/16, -3/16, -5/16,  5/16,  4/16,  5/16},
+    {-6.5/16, -3/16, -6.5/16, 6.5/16, 4/16, 6.5/16},
+    -- Extruded 3D side axle port collars
+    { 6.5/16, -3.5/16, -3.5/16,  8/16,  3.5/16,  3.5/16},
+    {-8/16,   -3.5/16, -3.5/16, -6.5/16, 3.5/16, 3.5/16},
+    {-3.5/16, -3.5/16,  6.5/16,  3.5/16, 3.5/16,  8/16},
+    {-3.5/16, -3.5/16, -8/16,    3.5/16, 3.5/16, -6.5/16},
 }
 
 local IDLE_PRESS_BOXES = table.copy(PRESS_HOUSING_BOXES)
@@ -126,7 +182,7 @@ IDLE_PRESS_BOXES[#IDLE_PRESS_BOXES + 1] = {-2/16, -9/16,  -2/16, 2/16,  6/16,  2
 IDLE_PRESS_BOXES[#IDLE_PRESS_BOXES + 1] = {-6/16, -11/16, -6/16, 6/16, -8/16,  6/16}
 
 local RAM_MESH_BOXES = {
-    {-2/16, -7/16,  -2/16, 2/16,  8/16,  2/16},
+    {-2/16, -7/16,  -2/16, 2/16, 16/16,  2/16},
     {-6/16, -11/16, -6/16, 6/16, -7/16,  6/16},
     {-5/16, -12/16, -5/16, 5/16, -11/16, 5/16},
 }
@@ -170,9 +226,9 @@ end
 
 local function normalize_press_param2(axis) return (axis.x ~= 0) and 1 or 0 end
 
-local function sync_press_ram_entity(pos, stroke_ratio)
+local function sync_press_ram_entity(pos, stroke_ratio, max_stroke)
     local ram_obj = nil
-    for _, obj in ipairs(core.get_objects_inside_radius(pos, 0.95)) do
+    for _, obj in ipairs(core.get_objects_inside_radius({x = pos.x, y = pos.y - 0.65, z = pos.z}, 1.45)) do
         local le = obj:get_luaentity()
         if le and le.name == ENTITY_NAME then
             if not ram_obj then ram_obj = obj else obj:remove() end
@@ -182,13 +238,14 @@ local function sync_press_ram_entity(pos, stroke_ratio)
     if ram_obj then
         local le = ram_obj:get_luaentity()
         if le then le.base_pos = {x = pos.x, y = pos.y, z = pos.z} end
-        local dy = -(math.max(0.0, math.min(1.0, stroke_ratio or 0.0)) * CONFIG.MAX_STROKE_OFFSET)
+        local stroke = max_stroke or CONFIG.MAX_STROKE_OFFSET
+        local dy = -(math.max(0.0, math.min(1.0, stroke_ratio or 0.0)) * stroke)
         ram_obj:set_pos({x = pos.x, y = pos.y + dy, z = pos.z})
     end
 end
 
 local function remove_press_ram_entity(pos)
-    for _, obj in ipairs(core.get_objects_inside_radius(pos, 1.15)) do
+    for _, obj in ipairs(core.get_objects_inside_radius({x = pos.x, y = pos.y - 0.65, z = pos.z}, 1.65)) do
         local le = obj:get_luaentity()
         if le and le.name == ENTITY_NAME then obj:remove() end
     end
@@ -204,51 +261,16 @@ local function calc_press_speed_multiplier(rpm)
     return math.max(0.25, (rpm / CONFIG.BASE_SPEED_RPM) ^ CONFIG.RPM_SPEED_EXPONENT)
 end
 
-local function extract_meta_power(m)
-    local rpm, sup, ava, spn = m:get_float("rpm"), m:get_int("network_supply_ku"), m:get_int("rotational_power"), m:get_int("spin_dir")
-    if (rpm <= 0 or sup <= 0) and m:get_int("source_active") == 1 then
-        local s_rpm, s_ku = m:get_float("source_rpm"), m:get_int("source_ku")
-        if s_rpm > 0 then rpm = s_rpm end
-        if s_ku > 0 then sup, ava = s_ku, s_ku end
-        if spn == 0 then spn = m:get_int("source_spin") end
-    end
-    if rpm > 0 and sup <= 0 then
-        sup = math.max(64, calc_press_demand_ku(rpm))
-        if ava <= 0 then ava = sup end
-    end
-    if spn == 0 then spn = m:get_int("local_spin") end
-    return (rpm >= CONFIG.MIN_RPM and sup > 0), rpm, sup, ava, spn == 0 and 1 or spn
-end
-
-local function read_press_direct_power(pos, axis, meta)
-    local check_dirs = {{x = axis.x, y = 0, z = axis.z}, {x = -axis.x, y = 0, z = -axis.z}, {x = axis.z, y = 0, z = axis.x}, {x = -axis.z, y = 0, z = -axis.x}, {x = 0, y = 1, z = 0}}
-    local has_neighbor = false
-    for _, d in ipairs(check_dirs) do
-        local epos = {x = pos.x + d.x, y = pos.y + d.y, z = pos.z + d.z}
-        local ename = core.get_node(epos).name
-        if ename and ename ~= "air" and ename ~= "ignore" and not kinetica.is_mechanical_press(ename) then
-            local ok, erpm, esup, eava, espn = extract_meta_power(core.get_meta(epos))
-            if ok then return true, erpm, esup, eava, espn end
-            if (kinetica.is_shaft and kinetica.is_shaft(ename)) or string.find(ename, "shaft") or string.find(ename, "cog") or string.find(ename, "gearbox") or string.find(ename, "water_wheel") then has_neighbor = true end
-        end
-    end
-    if has_neighbor then
-        local ok, mrpm, msup, mava, mspn = extract_meta_power(meta)
-        if ok then return true, mrpm, msup, mava, mspn end
-    end
-    return false, 0, 0, 0, 1
-end
-
 local function format_press_glasses_info(pos, node)
     local meta = core.get_meta(pos)
-    local pow, rpm, supply, avail, _ = read_press_direct_power(pos, kinetica.get_press_axis(node.param2), meta)
+    local pow, rpm, supply, avail, _ = kinetica.get_node_power(pos, meta)
 
     local is_active  = pow and (rpm >= CONFIG.MIN_RPM)
     local demand     = is_active and calc_press_demand_ku(rpm) or 0
     local speed_mult = is_active and calc_press_speed_multiplier(rpm) or 0.0
     local item_str   = meta:get_string("pressing_item")
     local state_str  = "IDLE (Connect Shaft to Side Axle)"
-    if is_active then state_str = (item_str ~= "") and ("STAMPING (" .. item_str .. ")") or "READY (Place Depot / Belt Below)" end
+    if is_active then state_str = (item_str ~= "") and ("STAMPING (" .. item_str .. ")") or "READY (Place Depot / Belt / Basin Below)" end
 
     local T = kinetica.api and kinetica.api.telemetry
     if not T then return "" end
@@ -270,7 +292,6 @@ end
 
 if kinetica.api and kinetica.api.telemetry then
     kinetica.api.telemetry.register_formatter(IDLE_NAME, format_press_glasses_info)
-    kinetica.api.telemetry.register_formatter(ACTIVE_NAME, format_press_glasses_info)
 end
 
 local function process_mechanical_press(pos, meta, rpm)
@@ -346,7 +367,14 @@ local function process_mechanical_press(pos, meta, rpm)
     local ratio = math.min(1.0, pstate.prog / total_need)
     meta:set_int("press_pct", math.min(100, math.floor(ratio * 100)))
 
-    sync_press_ram_entity(pos, (ratio <= 0.70) and (ratio / 0.70) or ((1.0 - ratio) / 0.30))
+    local target_node_name = found_pos and core.get_node(found_pos).name or ""
+    local is_basin_target = (kinetica.is_basin and kinetica.is_basin(target_node_name)) or string.find(target_node_name, "basin") ~= nil
+    local stroke_max = CONFIG.MAX_STROKE_OFFSET
+    if is_basin_target and found_pos then
+        local gap = pos.y - found_pos.y
+        stroke_max = (gap >= 2) and CONFIG.BASIN_STROKE_OFFSET_2 or CONFIG.BASIN_STROKE_OFFSET_1
+    end
+    sync_press_ram_entity(pos, (ratio <= 0.70) and (ratio / 0.70) or ((1.0 - ratio) / 0.30), stroke_max)
 
     if ratio >= 0.70 and not pstate.stamped_sound then
         pstate.stamped_sound = true
@@ -395,13 +423,14 @@ local function press_timer(pos, elapsed)
     local meta = core.get_meta(pos)
     local axis = kinetica.get_press_axis(node.param2)
     local norm_p2 = normalize_press_param2(axis)
+    local pow, rpm, supply, avail, spin = kinetica.get_node_power(pos, meta)
 
-    if node.name ~= ACTIVE_NAME or node.param2 ~= norm_p2 then
-        core.swap_node(pos, {name = ACTIVE_NAME, param2 = norm_p2})
-        node = core.get_node(pos)
+    local target_node = (pow and rpm >= CONFIG.MIN_RPM) and get_active_press_node_name(rpm, spin) or HOUSING_IDLE_NAME
+    if node.name ~= target_node or node.param2 ~= norm_p2 then
+        core.swap_node(pos, {name = target_node, param2 = norm_p2})
+        node = {name = target_node, param2 = norm_p2}
     end
 
-    local pow, rpm, supply, avail, spin = kinetica.get_node_power(pos, meta)
     if pow and (rpm >= CONFIG.MIN_RPM) then
         meta:set_int("machine_demand_ku", calc_press_demand_ku(rpm))
         process_mechanical_press(pos, meta, rpm)
@@ -417,22 +446,51 @@ local function press_timer(pos, elapsed)
     return true
 end
 
+local PRESS_TILES_IDLE = {CASING_TEX, DARK_TEX, AXLE_IDLE, AXLE_IDLE, AXLE_IDLE, AXLE_IDLE}
+local PRESS_TILES_CW   = make_press_tiles_anim(false, 0.24)
+local PRESS_TILES_CCW  = make_press_tiles_anim(true,  0.24)
+local PRESS_GROUPS     = {pickaxey = 2, handy = 1, building_block = 1, deco_block = 1, kinetic_receiver = 1, kinetica_mechanical_press = 1}
+local PRESS_SEL_BOX    = {type = "fixed", fixed = {-8/16, -8/16, -8/16, 8/16, 8/16, 8/16}}
+
+local function on_press_after_dig(pos)
+    remove_press_ram_entity(pos)
+    PRESS_STATE[core.hash_node_position(pos)] = nil
+end
+
 if kinetica.api and kinetica.api.registration then
     kinetica.registered_machines = kinetica.registered_machines or {}
 
-    local machine_def = {
-        can_ride_piston = true,
-        min_rpm         = CONFIG.MIN_RPM,
-        has_axle_port   = function(node, d) return (d.y == 0) end,
-        get_demand_ku   = function(rpm, pos, node) return calc_press_demand_ku(rpm) end,
-        set_idle        = function(pos, node, reason_text)
+    kinetica.api.registration.register_rotary_machine(IDLE_NAME, {
+        description = "Mechanical Press\nStamps Ingots into Metal Sheets and compacts 2x2 / 3x3 stacks automatically.\n• Place 1 or 2 blocks above a Depot, Mechanical Belt, Basin, or Floor.\n• Connect a Shaft or Cogwheel to any side port.",
+        node_box         = {type = "fixed", fixed = IDLE_PRESS_BOXES},
+        node_box_active  = {type = "fixed", fixed = PRESS_HOUSING_BOXES},
+        selection_box    = PRESS_SEL_BOX,
+        collision_box    = PRESS_SEL_BOX,
+        tiles_idle       = PRESS_TILES_IDLE,
+        tiles_active_cw  = PRESS_TILES_CW,
+        tiles_active_ccw = PRESS_TILES_CCW,
+        build_tier_tiles = function(tier, is_ccw)
+            return make_press_tiles_anim(is_ccw, tier.length)
+        end,
+        hardness         = 3.5,
+        sounds           = mcl_sounds and mcl_sounds.node_sound_stone_defaults() or nil,
+        groups_idle      = PRESS_GROUPS,
+        can_ride_piston  = true,
+        min_rpm          = CONFIG.MIN_RPM,
+        has_axle_port    = function(node, d) return (d.y == 0) end,
+        get_demand_ku    = function(rpm) return calc_press_demand_ku(rpm) end,
+        set_idle         = function(pos, node)
             sync_press_ram_entity(pos, 0.0)
             local meta = core.get_meta(pos)
             meta:set_float("rpm", 0); meta:set_int("network_supply_ku", 0); meta:set_int("rotational_power", 0)
             meta:set_string("pressing_item", ""); meta:set_int("press_pct", 0)
+            if node and node.name ~= HOUSING_IDLE_NAME then
+                core.swap_node(pos, {name = HOUSING_IDLE_NAME, param2 = node.param2})
+                node.name = HOUSING_IDLE_NAME
+            end
             meta:set_string("glasses_info", format_press_glasses_info(pos, node))
         end,
-        wake            = function(pos, node, rpm, spin_dir, demand_ku, avail_ku, supply_ku)
+        wake             = function(pos, node, rpm, spin_dir, demand_ku, avail_ku, supply_ku)
             local meta = core.get_meta(pos)
             if rpm and rpm > 0 then
                 meta:set_float("rpm", rpm); meta:set_int("spin_dir", spin_dir or 1)
@@ -443,63 +501,37 @@ if kinetica.api and kinetica.api.registration then
             local timer = core.get_node_timer(pos)
             if not timer:is_started() then timer:start(CONFIG.TIMER_INTERVAL) end
         end,
-        on_construct    = function(pos)
+        on_construct     = function(pos)
+            local p2 = core.get_node(pos).param2
+            core.swap_node(pos, {name = HOUSING_IDLE_NAME, param2 = p2})
             core.get_meta(pos):set_int("machine_demand_ku", 0)
             sync_press_ram_entity(pos, 0.0)
             core.get_node_timer(pos):start(CONFIG.TIMER_INTERVAL)
         end,
-        after_dig_node  = function(pos)
-            remove_press_ram_entity(pos)
-            PRESS_STATE[core.hash_node_position(pos)] = nil
-        end,
-        on_timer        = press_timer
-    }
-
-    local PRESS_TILES = {CASING_TEX, DARK_TEX, AXLE_TEX, AXLE_TEX, AXLE_TEX, AXLE_TEX}
-    
-    kinetica.api.registration.register_rotary_machine(IDLE_NAME, {
-        description = "Mechanical Press\nStamps Ingots into Metal Sheets and compacts 2x2 / 3x3 stacks automatically.\n• Place 1 or 2 blocks above a Depot, Mechanical Belt, or Floor.\n• Connect a Shaft or Cogwheel to any side port.",
-        node_box = {type = "fixed", fixed = IDLE_PRESS_BOXES},
-        node_box_active = {type = "fixed", fixed = PRESS_HOUSING_BOXES},
-        tiles_idle = PRESS_TILES,
-        tiles_active_cw = PRESS_TILES,
-        tiles_active_ccw = PRESS_TILES,
-        hardness = 3.5,
-        sounds = mcl_sounds and mcl_sounds.node_sound_stone_defaults() or nil,
-        groups_idle = {pickaxey = 2, handy = 1, building_block = 1, deco_block = 1, kinetic_receiver = 1, kinetica_mechanical_press = 1},
-        on_construct = machine_def.on_construct,
-        after_dig_node = machine_def.after_dig_node,
-        on_timer = machine_def.on_timer,
-        get_demand_ku = machine_def.get_demand_ku,
-        has_axle_port = machine_def.has_axle_port,
-        set_idle = machine_def.set_idle,
-        wake = machine_def.wake,
+        after_dig_node   = on_press_after_dig,
+        on_timer         = press_timer,
     })
-end
 
--- Register ACTIVE_NAME directly (or alias to _active_cw) so swap_node(pos, {name = ACTIVE_NAME}) always succeeds
-if core.registered_nodes[IDLE_NAME .. "_active_cw"] then
-    core.register_alias(ACTIVE_NAME, IDLE_NAME .. "_active_cw")
-elseif not core.registered_nodes[ACTIVE_NAME] then
-    local PRESS_TILES = {CASING_TEX, DARK_TEX, AXLE_TEX, AXLE_TEX, AXLE_TEX, AXLE_TEX}
-    core.register_node(ACTIVE_NAME, {
-        description = "Mechanical Press",
-        drawtype = "nodebox",
-        node_box = {type = "fixed", fixed = PRESS_HOUSING_BOXES},
-        selection_box = {type = "fixed", fixed = IDLE_PRESS_BOXES},
-        collision_box = {type = "fixed", fixed = IDLE_PRESS_BOXES},
-        paramtype = "light",
-        paramtype2 = "facedir",
-        sunlight_propagates = true,
-        is_ground_content = false,
-        drop = IDLE_NAME,
-        tiles = PRESS_TILES,
-        groups = {pickaxey = 2, handy = 1, kinetic_receiver = 1, kinetica_mechanical_press = 1, not_in_creative_inventory = 1},
-        _mcl_hardness = 3.5,
-        sounds = mcl_sounds and mcl_sounds.node_sound_stone_defaults() or nil,
+    local housing_groups = table.copy(PRESS_GROUPS)
+    housing_groups.not_in_creative_inventory = 1
+    core.register_node(HOUSING_IDLE_NAME, {
+        description           = "Mechanical Press",
+        drawtype              = "nodebox",
+        node_box              = {type = "fixed", fixed = PRESS_HOUSING_BOXES},
+        selection_box         = PRESS_SEL_BOX,
+        collision_box         = PRESS_SEL_BOX,
+        paramtype             = "light",
+        paramtype2            = "facedir",
+        sunlight_propagates   = true,
+        is_ground_content     = false,
+        drop                  = IDLE_NAME,
+        tiles                 = PRESS_TILES_IDLE,
+        groups                = housing_groups,
+        _mcl_hardness         = 3.5,
+        _mcl_blast_resistance = 3.5,
+        sounds                = mcl_sounds and mcl_sounds.node_sound_stone_defaults() or nil,
         after_dig_node = function(pos)
-            remove_press_ram_entity(pos)
-            PRESS_STATE[core.hash_node_position(pos)] = nil
+            on_press_after_dig(pos)
             if kinetica.api and kinetica.api.network.update then
                 core.after(0.05, function() kinetica.api.network.update(pos) end)
             end

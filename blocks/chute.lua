@@ -31,20 +31,42 @@ local CONFIG = {
     TEXTURE_SMART_MAIN        = "kinetica_smart_chute.png",
     TEXTURE_SMART_SIDE        = "kinetica_smart_chute_side.png",
     EXTRACT_LISTS             = { "profit", "profit_bin", "output", "dst", "main", "input" },
-    EXTRACT_SKIP_LISTS        = { hoe = true, seed = true, fuel = true, src = true, filter = true },
+    EXTRACT_SKIP_LISTS        = { hoe = true, seed = true, fuel = true, src = true, filter = true, template = true },
     INSERT_LISTS              = { "main", "src", "input" },
+    ENABLE_DIAGONAL_CHUTES    = true,
+    MODEL_DIAGONAL_CHUTE      = "kinetica_chute_diagonal.obj",
     ENABLE_CRAFTING           = true,
 }
 
 local CHUTE_NODE_NAME       = modname .. ":chute"
+local CHUTE_DIAG_NODE_NAME  = modname .. ":chute_diagonal"
 local SMART_CHUTE_NODE_NAME = modname .. ":smart_chute"
 local FILTER_SLOTS          = 3
 local STACK_SIZE_PRESETS    = { 1, 8, 16, 32, 64 }
 
+local HORIZ_4_DIRS = {
+    { x =  1, y = 0, z =  0 },
+    { x = -1, y = 0, z =  0 },
+    { x =  0, y = 0, z =  1 },
+    { x =  0, y = 0, z = -1 },
+}
+
+local function is_normal_chute(node_name)
+    return node_name == CHUTE_NODE_NAME or node_name == CHUTE_DIAG_NODE_NAME
+end
+
 local function is_any_chute(node_name)
-    return node_name == CHUTE_NODE_NAME or node_name == SMART_CHUTE_NODE_NAME
+    return node_name == CHUTE_NODE_NAME or node_name == CHUTE_DIAG_NODE_NAME or node_name == SMART_CHUTE_NODE_NAME
 end
 kinetica.is_chute = is_any_chute
+
+local function get_chute_step_dir(node)
+    if node and node.name == CHUTE_DIAG_NODE_NAME then
+        local d = core.facedir_to_dir((node.param2 or 0) % 4) or { x = 0, y = 0, z = 1 }
+        return { x = d.x, y = -1, z = d.z }
+    end
+    return { x = 0, y = -1, z = 0 }
+end
 
 local function file_exists(path)
     local f = io.open(path, "r")
@@ -58,28 +80,9 @@ end
 local function get_normal_chute_tiles()
     local top_path  = modpath .. "/textures/" .. CONFIG.TEXTURE_TOP
     local side_path = modpath .. "/textures/" .. CONFIG.TEXTURE_SIDE
-
-    if file_exists(top_path) and file_exists(side_path) then
-        return {
-            CONFIG.TEXTURE_TOP,
-            CONFIG.TEXTURE_TOP,
-            CONFIG.TEXTURE_SIDE,
-            CONFIG.TEXTURE_SIDE,
-            CONFIG.TEXTURE_SIDE,
-            CONFIG.TEXTURE_SIDE,
-        }
-    end
-
-    local base_tex = CONFIG.TEXTURE_MAIN
-    local rim_tex  = base_tex .. "^[colorize:#18181c:60"
-    return {
-        rim_tex,
-        rim_tex,
-        base_tex,
-        base_tex,
-        base_tex,
-        base_tex,
-    }
+    local side_tex  = file_exists(side_path) and CONFIG.TEXTURE_SIDE or CONFIG.TEXTURE_MAIN
+    local rim_tex   = file_exists(top_path)  and CONFIG.TEXTURE_TOP  or (side_tex .. "^[colorize:#18181c:60")
+    return { rim_tex, rim_tex, side_tex, side_tex, side_tex, side_tex }
 end
 
 local function get_smart_chute_tiles()
@@ -253,21 +256,26 @@ local function get_smart_chute_formspec(pos)
     local inv_bg1 = mcl_formspec and mcl_formspec.get_itemslot_bg and mcl_formspec.get_itemslot_bg(0, 4.5, 9, 3) or ""
     local inv_bg2 = mcl_formspec and mcl_formspec.get_itemslot_bg and mcl_formspec.get_itemslot_bg(0, 7.74, 9, 1) or ""
 
-    return "size[9,8.75]" ..
-        "label[0,0;Smart Chute (Item Filter, Stack Control & Redstone Lock)]" ..
-        "label[0,0.45;" .. core.formspec_escape(status_str) .. "]" ..
-        "label[2.7,1.0;Filter Slots (Up to 3 Items):]" ..
+    return "size[9.6,9.0]" ..
+        "bgcolor[#C6C6C6;false]" ..
+        "box[0,0;9.6,0.95;#D4D4D4]" ..
+        "box[0,0.93;9.6,0.04;#555555]" ..
+        "style_type[button;bgcolor=#B8B8B8;textcolor=#1E1E1E;border=true]" ..
+        "listcolors[#8B8B8B;#A8A8A8;#FFFFFF;#C6C6C6;#1E1E1E]" ..
+        "label[0.25,0.10;" .. core.colorize("#8A5A00", "Smart Chute (Filter, Batch & Redstone Lock)") .. "]" ..
+        "label[0.25,0.48;" .. core.colorize("#1E1E1E", core.formspec_escape(status_str)) .. "]" ..
+        "box[0.2,1.10;9.2,2.75;#E2E2E2]" ..
+        "label[2.8,1.18;" .. core.colorize("#4D4D4D", "Filter Slots (Up to 3 Items):") .. "]" ..
         slot_bg ..
         "list[context;filter;3.0,1.5;3,1;]" ..
         "button[0.4,2.75;4.0,0.8;toggle_mode;" .. core.formspec_escape(mode_btn_lbl) .. "]" ..
         "button[4.6,2.75;2.1,0.8;cycle_stack;Batch: " .. batch .. "]" ..
         "button[6.8,2.75;1.8,0.8;toggle_exact;" .. core.formspec_escape(exact_btn_lbl) .. "]" ..
         "button[6.8,1.55;1.8,0.8;clear_filter;Clear All]" ..
-        "label[0,3.85;Inventory (Tip: Blacklist Gravel to keep it on a Depot until washed!)]" ..
-        "list[current_player;main;0,4.5;9,3;9]" ..
-        inv_bg1 ..
-        "list[current_player;main;0,7.74;9,1;]" ..
-        inv_bg2 ..
+        "box[0.2,4.00;9.2,4.80;#D4D4D4]" ..
+        "label[0.3,4.05;" .. core.colorize("#4D4D4D", "Inventory (Tip: Blacklist Gravel to keep it on a Depot until washed!)") .. "]" ..
+        "list[current_player;main;0.3,4.5;9,3;9]" .. inv_bg1 ..
+        "list[current_player;main;0.3,7.74;9,1;]" .. inv_bg2 ..
         "listring[current_player;main]" ..
         "listring[context;filter]"
 end
@@ -346,16 +354,19 @@ local function is_upward_fan(pos, node)
 end
 
 local function has_upward_airflow(chute_pos)
-    local vpos = vector.new(chute_pos.x, chute_pos.y, chute_pos.z)
-    for dist = 1, CONFIG.FAN_MAX_DISTANCE do
-        local check_pos  = vector.offset(vpos, 0, -dist, 0)
-        local check_node = core.get_node(check_pos)
-        if is_upward_fan(check_pos, check_node) then
+    local cur_pos = vector.new(chute_pos.x, chute_pos.y, chute_pos.z)
+    for _ = 1, CONFIG.FAN_MAX_DISTANCE do
+        local cur_node  = core.get_node(cur_pos)
+        local step      = is_any_chute(cur_node.name) and get_chute_step_dir(cur_node) or { x = 0, y = -1, z = 0 }
+        local next_pos  = { x = cur_pos.x + step.x, y = cur_pos.y + step.y, z = cur_pos.z + step.z }
+        local next_node = core.get_node(next_pos)
+        if is_upward_fan(next_pos, next_node) then
             return true
         end
-        if not is_any_chute(check_node.name) and not is_open_space(check_node.name) then
+        if not is_any_chute(next_node.name) and not is_open_space(next_node.name) then
             return false
         end
+        cur_pos = next_pos
     end
     return false
 end
@@ -380,6 +391,20 @@ local function get_extractable_lists(above_node, inv)
     if string.find(above_node.name or "", ":feeder") then
         if inv:get_size("profit") > 0 and not inv:is_empty("profit") then
             return { "profit" }
+        end
+        return {}
+    end
+
+    if (kinetica.is_basin and kinetica.is_basin(above_node.name)) or string.find(above_node.name or "", "basin") then
+        if inv:get_size("output") > 0 and not inv:is_empty("output") then
+            return { "output" }
+        end
+        return {}
+    end
+
+    if kinetica.is_auto_crafter and kinetica.is_auto_crafter(above_node.name) then
+        if inv:get_size("output") > 0 and not inv:is_empty("output") then
+            return { "output" }
         end
         return {}
     end
@@ -437,12 +462,24 @@ local function try_insert_into_node(target_pos, target_node, stack, max_batch)
         return stack, false
     end
 
+    if kinetica.is_auto_crafter and kinetica.is_auto_crafter(target_node.name) and kinetica.try_insert_into_auto_crafter then
+        local rem, ins = kinetica.try_insert_into_auto_crafter(target_pos, stack, max_batch)
+        return rem, (ins > 0)
+    end
+
     local target_inv = get_node_inventory(target_pos)
     if not target_inv then
         return stack, false
     end
 
-    local listname = find_insert_list(target_inv, stack)
+    local listname
+    if (kinetica.is_basin and kinetica.is_basin(target_node.name)) or string.find(target_node.name or "", "basin") then
+        if target_inv:get_size("input") > 0 and target_inv:room_for_item("input", stack) then
+            listname = "input"
+        end
+    else
+        listname = find_insert_list(target_inv, stack)
+    end
     if not listname then
         return stack, false
     end
@@ -523,22 +560,26 @@ local function push_stack_down_chute_chain(start_chute_pos, stack, max_batch)
     local batch_limit = max_batch or CONFIG.CHUTE_STACK_SIZE
     local bottom_chute_pos = vector.new(start_chute_pos.x, start_chute_pos.y, start_chute_pos.z)
 
+    local bottom_node = start_node
     for _ = 1, CONFIG.MAX_CHAIN_DEPTH do
-        local next_pos  = vector.offset(bottom_chute_pos, 0, -1, 0)
+        local step      = get_chute_step_dir(bottom_node)
+        local next_pos  = { x = bottom_chute_pos.x + step.x, y = bottom_chute_pos.y + step.y, z = bottom_chute_pos.z + step.z }
         local next_node = core.get_node(next_pos)
         if is_any_chute(next_node.name) then
             if not is_item_allowed_by_chute(next_pos, next_node, item_name) then
                 return stack, false
             end
             local next_batch, _ = get_chute_transfer_settings(next_pos, next_node)
-            batch_limit = math.min(batch_limit, next_batch)
+            batch_limit      = math.min(batch_limit, next_batch)
             bottom_chute_pos = next_pos
+            bottom_node      = next_node
         else
             break
         end
     end
 
-    local below_pos  = vector.offset(bottom_chute_pos, 0, -1, 0)
+    local final_step = get_chute_step_dir(bottom_node)
+    local below_pos  = { x = bottom_chute_pos.x + final_step.x, y = bottom_chute_pos.y + final_step.y, z = bottom_chute_pos.z + final_step.z }
     local below_node = core.get_node(below_pos)
 
     if below_node.name == "ignore" then
@@ -821,16 +862,87 @@ local function smart_on_receive_fields(pos, formname, fields, sender)
     end
 end
 
+local function sync_chute_shape(pos, update_neighbors)
+    if not CONFIG.ENABLE_DIAGONAL_CHUTES then return end
+    local vpos = vector.new(pos.x, pos.y, pos.z)
+    local node = core.get_node(vpos)
+
+    if is_normal_chute(node.name) then
+        local below_pos  = { x = vpos.x, y = vpos.y - 1, z = vpos.z }
+        local below_node = core.get_node(below_pos)
+        local stay_vertical = is_any_chute(below_node.name) or (get_node_inventory(below_pos) ~= nil)
+
+        local diag_dir = nil
+        if not stay_vertical then
+            for _, d in ipairs(HORIZ_4_DIRS) do
+                local dpos  = { x = vpos.x + d.x, y = vpos.y - 1, z = vpos.z + d.z }
+                local dnode = core.get_node(dpos)
+                if is_any_chute(dnode.name) then
+                    diag_dir = d
+                    break
+                end
+            end
+        end
+
+        if diag_dir then
+            local p2 = core.dir_to_facedir(diag_dir, false) % 4
+            if node.name ~= CHUTE_DIAG_NODE_NAME or node.param2 ~= p2 then
+                core.swap_node(vpos, { name = CHUTE_DIAG_NODE_NAME, param2 = p2 })
+            end
+        else
+            if node.name ~= CHUTE_NODE_NAME then
+                core.swap_node(vpos, { name = CHUTE_NODE_NAME, param2 = 0 })
+            end
+        end
+    end
+
+    if update_neighbors then
+        -- Refresh chutes directly above and diagonally above (x±1, y+1) / (z±1, y+1)
+        local above = { x = vpos.x, y = vpos.y + 1, z = vpos.z }
+        if is_normal_chute(core.get_node(above).name) then
+            sync_chute_shape(above, false)
+        end
+        for _, d in ipairs(HORIZ_4_DIRS) do
+            local up_diag = { x = vpos.x + d.x, y = vpos.y + 1, z = vpos.z + d.z }
+            if is_normal_chute(core.get_node(up_diag).name) then
+                sync_chute_shape(up_diag, false)
+            end
+        end
+    end
+end
+
+local HAS_DIAG_MODEL = file_exists(modpath .. "/models/" .. CONFIG.MODEL_DIAGONAL_CHUTE)
+
+local DIAG_FALLBACK_NODEBOX = {
+    type = "fixed",
+    fixed = {
+        { -7/16,  0/16, -7/16,  7/16,  8/16,  7/16 },
+        { -7/16, -8/16,  0/16,  7/16,  2/16, 12/16 },
+    },
+}
+
+-- Create-style full-sized flanged hollow industrial chute (14x14 shaft + 16x16 top & bottom flange collars)
 local WIDER_HOLLOW_CHUTE_WALLS = {
+    -- Inner hollow duct walls (14x14 outer, 12x12 clear bore)
     { -7/16, -0.500, -7/16,  7/16,  0.500, -6/16 },
     { -7/16, -0.500,  6/16,  7/16,  0.500,  7/16 },
     { -7/16, -0.500, -6/16, -6/16,  0.500,  6/16 },
     {  6/16, -0.500, -6/16,  7/16,  0.500,  6/16 },
+    -- Top flange collar (16x16 full-width rim)
+    { -8/16,  6/16, -8/16,  8/16,  8/16, -7/16 },
+    { -8/16,  6/16,  7/16,  8/16,  8/16,  8/16 },
+    { -8/16,  6/16, -7/16, -7/16,  8/16,  7/16 },
+    {  7/16,  6/16, -7/16,  8/16,  8/16,  7/16 },
+    -- Bottom flange collar (16x16 full-width rim)
+    { -8/16, -8/16, -8/16,  8/16, -6/16, -7/16 },
+    { -8/16, -8/16,  7/16,  8/16, -6/16,  8/16 },
+    { -8/16, -8/16, -7/16, -7/16, -6/16,  7/16 },
+    {  7/16, -8/16, -7/16,  8/16, -6/16,  7/16 },
 }
 
 local WIDER_SELECTION_BOX = {
     type  = "fixed",
-    fixed = { -7/16, -0.5, -7/16, 7/16, 0.5, 7/16 },
+    fixed = { -8/16, -0.5, -8/16, 8/16, 0.5, 8/16 },
 }
 
 local sound_metal = (mcl_sounds and mcl_sounds.node_sound_metal_defaults)
@@ -872,7 +984,50 @@ core.register_node(CHUTE_NODE_NAME, {
     on_construct = function(pos)
         local meta = core.get_meta(pos)
         meta:set_string("infotext", "Chute (Unfiltered | Up to 16 items/tick)")
+        sync_chute_shape(pos, true)
         core.get_node_timer(vector.new(pos.x, pos.y, pos.z)):start(CONFIG.TIMER_INTERVAL)
+    end,
+
+    after_dig_node = function(pos)
+        sync_chute_shape(pos, true)
+    end,
+
+    on_timer = chute_on_timer,
+})
+
+local diag_side_tex = file_exists(modpath .. "/textures/" .. CONFIG.TEXTURE_SIDE)
+    and CONFIG.TEXTURE_SIDE or CONFIG.TEXTURE_MAIN
+
+core.register_node(CHUTE_DIAG_NODE_NAME, {
+    description         = S("Diagonal Chute"),
+    drawtype            = HAS_DIAG_MODEL and "mesh" or "nodebox",
+    mesh                = HAS_DIAG_MODEL and CONFIG.MODEL_DIAGONAL_CHUTE or nil,
+    node_box            = (not HAS_DIAG_MODEL) and DIAG_FALLBACK_NODEBOX or nil,
+    selection_box       = WIDER_SELECTION_BOX,
+    collision_box       = WIDER_SELECTION_BOX,
+    paramtype           = "light",
+    paramtype2          = "facedir",
+    sunlight_propagates = true,
+    use_texture_alpha   = "clip",
+    is_ground_content   = false,
+    drop                = CHUTE_NODE_NAME,
+    tiles               = HAS_DIAG_MODEL and { diag_side_tex } or get_normal_chute_tiles(),
+
+    groups = {
+        pickaxey                  = 1,
+        axey                      = 1,
+        handy                     = 1,
+        deco_block                = 1,
+        kinetica_chute            = 1,
+        not_in_creative_inventory = 1,
+    },
+
+    sounds                = sound_metal,
+    _mcl_blast_resistance = 3.0,
+    _mcl_hardness         = 2.0,
+
+    after_dig_node = function(pos)
+        sync_chute_shape(pos, true)
     end,
 
     on_timer = chute_on_timer,
@@ -914,7 +1069,12 @@ core.register_node(SMART_CHUTE_NODE_NAME, {
     on_construct = function(pos)
         ensure_smart_chute_meta(pos)
         refresh_smart_chute_ui(pos)
+        sync_chute_shape(pos, true)
         core.get_node_timer(vector.new(pos.x, pos.y, pos.z)):start(CONFIG.TIMER_INTERVAL)
+    end,
+
+    after_dig_node = function(pos)
+        sync_chute_shape(pos, true)
     end,
 
     allow_metadata_inventory_put  = smart_allow_put,
@@ -927,7 +1087,7 @@ core.register_node(SMART_CHUTE_NODE_NAME, {
 core.register_lbm({
     label             = "Restart kinetica Chute & Smart Chute timers",
     name              = modname .. ":restart_chute_timers",
-    nodenames         = { CHUTE_NODE_NAME, SMART_CHUTE_NODE_NAME },
+    nodenames         = { CHUTE_NODE_NAME, CHUTE_DIAG_NODE_NAME, SMART_CHUTE_NODE_NAME },
     run_at_every_load = true,
     action = function(pos, node)
         local vpos  = vector.new(pos.x, pos.y, pos.z)

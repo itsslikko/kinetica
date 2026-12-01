@@ -1,4 +1,8 @@
+-- kinetica/blocks/crushing_wheel.lua
 kinetica = kinetica or {}
+
+local modname = core.get_current_modname() or "kinetica"
+local modpath = core.get_modpath(modname) or ""
 
 -- ============================================================================
 -- TOP CONFIGURATION SECTION
@@ -14,9 +18,14 @@ local CONFIG = {
     TIMER_INTERVAL                = 0.20,
     ALLOW_GEAR_MESH_PARTNER       = false,
     SOLO_SPIN_DIR                 = 1,
-    WHEEL_SCALE_BELT_GAP          = 1.55,
-    WHEEL_SCALE_ADJACENT          = 1.16,
-    BASE_SPIN_RAD_PER_SEC         = 1.80,
+
+    -- Create-Style Fixed Wheel Size & 3D Entity Optimization
+    WHEEL_VISUAL_SCALE            = 10.0,  -- 10.0 = exact 1:1 world scale (2.08-block Create diameter, never resizes)
+    ENTITY_STEP_INTERVAL          = 0.05,  -- 20 Hz smooth rotation throttle
+    PLAYER_CHECK_INTERVAL         = 2.0,
+    ACTIVE_RENDER_DIST            = 36.0,
+
+    BASE_SPIN_RAD_PER_SEC         = 1.60,
     MAX_SPIN_RAD_PER_SEC          = 16.0,
     INVERT_VISUAL_SPIN            = true,
     INVERT_SEAM_FLOW              = false,
@@ -30,74 +39,98 @@ local CONFIG = {
     CRUSH_DAMAGE_BASE_HP          = 6,
     CRUSH_DAMAGE_MAX_HP           = 16,
     HIDE_INFOTEXT_WITHOUT_GLASSES = false,
+
+    -- Textures & 3D Models
+    TEX_CRUSHING_WHEEL            = "kinetica_crushing_wheel.png",
     TEX_STONE_FALLBACK            = "default_stone.png",
-    TEX_SHAFT_OVERLAY             = "kinetica_shaft_connecting_overlay.png",
+    MESH_X                        = "kinetica_crushing_wheel_x.obj",
+    MESH_Y                        = "kinetica_crushing_wheel_y.obj",
+    MESH_Z                        = "kinetica_crushing_wheel_z.obj",
+
+    -- Instant-Sync Looping Audio
     ENABLE_WHEEL_SOUND            = true,
     SOUND_WHEEL_CUSTOM            = "stone_crusher",
-    SOUND_WHEEL_GAIN              = 0.4,
-    SOUND_WHEEL_MAX_DISTANCE      = 10,
-    SOUND_WHEEL_INTERVAL_SEC      = 23.0,
+    SOUND_WHEEL_FALLBACK          = "default_dig_cracky",
+    SOUND_WHEEL_GAIN              = 0.35,
+    SOUND_WHEEL_MIN_PITCH         = 0.72,
+    SOUND_WHEEL_MAX_PITCH         = 1.25,
+    SOUND_WHEEL_MAX_DISTANCE      = 12,
 }
 
-local IDLE_NAME         = "kinetica:crushing_wheel"
-local ACTIVE_NAME       = "kinetica:crushing_wheel_active"
-local MESH_UPRIGHT_NAME = "kinetica:crushing_wheel_mesh_upright"
-local MESH_FLAT_NAME    = "kinetica:crushing_wheel_mesh_flat"
-local ENTITY_NAME       = "kinetica:crushing_wheel_rotor"
+local IDLE_NAME   = "kinetica:crushing_wheel"
+local ACTIVE_NAME = "kinetica:crushing_wheel_active"
+local ENTITY_NAME = "kinetica:crushing_wheel_rotor"
 
--- Safe 2D hypotenuse (Lua 5.1 / LuaJIT does not provide math.hypot)
 local function hypot2(dx, dz)
     return math.sqrt(dx * dx + dz * dz)
 end
 math.hypot = math.hypot or hypot2
 
--- Persistent crushing progress per wheel pair hash so item merges never reset progress
 local PAIR_CRUSH_STATE = {}
+
+local function file_exists(rel)
+    if not rel or rel == "" then return false end
+    local ok, f = pcall(io.open, modpath .. "/" .. rel, "r")
+    if ok and f then f:close(); return true end
+    return false
+end
 
 local function resolve_stone_texture()
     local st_def = core.registered_nodes["mcl_core:stone"]
     if st_def and st_def.tiles and st_def.tiles[1] then
         local t = st_def.tiles[1]
-        if type(t) == "string" and t ~= "" then
-            return t
-        elseif type(t) == "table" and type(t.name) == "string" then
-            return t.name
-        end
+        if type(t) == "string" and t ~= "" then return t
+        elseif type(t) == "table" and type(t.name) == "string" then return t.name end
     end
     return CONFIG.TEX_STONE_FALLBACK
 end
 
-local STONE_TEX    = resolve_stone_texture()
-local GROOVE_TEX   = STONE_TEX .. "^[multiply:#9a9a9a"
-local HUB_AXLE_TEX = STONE_TEX .. "^(" .. CONFIG.TEX_SHAFT_OVERLAY .. "^[sheet:1x4:0,0)"
+local STONE_TEX = resolve_stone_texture()
+local WHEEL_TEX = file_exists("textures/" .. CONFIG.TEX_CRUSHING_WHEEL) and CONFIG.TEX_CRUSHING_WHEEL or STONE_TEX
+
+local RESOLVED_SOUND = (CONFIG.SOUND_WHEEL_CUSTOM ~= "" and file_exists("sounds/" .. CONFIG.SOUND_WHEEL_CUSTOM .. ".ogg"))
+    and CONFIG.SOUND_WHEEL_CUSTOM or CONFIG.SOUND_WHEEL_FALLBACK
+
+local function sync_wheel_sound(pos, is_active, rpm)
+    if not (kinetica.api and kinetica.api.sound) then return end
+    if not CONFIG.ENABLE_WHEEL_SOUND or not is_active or not RESOLVED_SOUND or RESOLVED_SOUND == "" then
+        kinetica.api.sound.stop_loop(pos, "crushing_wheel")
+        return
+    end
+    local t = math.min(1.0, math.max(0.0, ((rpm or 16) - CONFIG.MIN_RPM) / (512 - CONFIG.MIN_RPM)))
+    local pitch = CONFIG.SOUND_WHEEL_MIN_PITCH + t * (CONFIG.SOUND_WHEEL_MAX_PITCH - CONFIG.SOUND_WHEEL_MIN_PITCH)
+    kinetica.api.sound.sync_loop(pos, "crushing_wheel", {
+        sound             = RESOLVED_SOUND,
+        gain              = CONFIG.SOUND_WHEEL_GAIN,
+        pitch             = pitch,
+        max_hear_distance = CONFIG.SOUND_WHEEL_MAX_DISTANCE,
+    })
+end
+
+local function stop_wheel_sound(pos)
+    if kinetica.api and kinetica.api.sound then
+        kinetica.api.sound.stop_loop(pos, "crushing_wheel")
+    end
+end
 
 local function resolve_item_particle_texture(item_name)
     local def = core.registered_items[item_name]
     if not def then return STONE_TEX end
     if def.tiles and def.tiles[1] then
         local t = def.tiles[1]
-        if type(t) == "string" and t ~= "" then
-            return t
-        elseif type(t) == "table" and type(t.name) == "string" and t.name ~= "" then
-            return t.name
-        end
+        if type(t) == "string" and t ~= "" then return t
+        elseif type(t) == "table" and type(t.name) == "string" and t.name ~= "" then return t.name end
     end
-    if type(def.inventory_image) == "string" and def.inventory_image ~= "" then
-        return def.inventory_image
-    end
+    if type(def.inventory_image) == "string" and def.inventory_image ~= "" then return def.inventory_image end
     return STONE_TEX
 end
 
--- Resolve item aliases across game versions
 local function resolve_valid_itemstring(item_with_count)
     if not item_with_count or item_with_count == "" then return item_with_count end
     local name, cnt = string.match(item_with_count, "^(%S+)%s*(%d*)$")
     if not name then return item_with_count end
     cnt = (cnt and cnt ~= "") and (" " .. cnt) or " 1"
-
-    if core.registered_items[name] then
-        return name .. cnt
-    end
+    if core.registered_items[name] then return name .. cnt end
 
     local fallbacks = {
         ["mesecons:redstone"]     = "mcl_redstone:redstone",
@@ -114,50 +147,28 @@ local function resolve_valid_itemstring(item_with_count)
         ["mcl_dye:white"]         = "mcl_dyes:white",
     }
     local alt = fallbacks[name]
-    if alt and core.registered_items[alt] then
-        return alt .. cnt
-    end
+    if alt and core.registered_items[alt] then return alt .. cnt end
     return name .. cnt
 end
 
--- NOTE: DEFAULT_RECIPES removed! Handled cleanly via api.lua and recipes.lua now!
-
 local function get_crushing_recipe_for_item(item_name, stack)
     if not item_name or item_name == "" then return nil end
-    
-    -- API call to centralized recipes
+
     if kinetica.api and kinetica.api.recipes and kinetica.api.recipes.crushing[item_name] then
         return kinetica.api.recipes.crushing[item_name]
     elseif kinetica.crushing_recipes and kinetica.crushing_recipes[item_name] then
         return kinetica.crushing_recipes[item_name]
     end
 
-    -- Dynamic fallback logic for uncached items
     if core.get_item_group(item_name, "wool") > 0 then
-        return {
-            output = "mcl_mobitems:string 2",
-            time   = 1.0,
-            extra  = {{item = "mcl_mobitems:string 2", chance = 0.50}},
-        }
+        return { output = "mcl_mobitems:string 2", time = 1.0, extra = {{item = "mcl_mobitems:string 2", chance = 0.50}} }
     end
-
     if core.get_item_group(item_name, "carpet") > 0 then
-        return {
-            output = "mcl_mobitems:string 1",
-            time   = 0.8,
-            extra  = {{item = "mcl_mobitems:string 1", chance = 0.50}},
-        }
+        return { output = "mcl_mobitems:string 1", time = 0.8, extra = {{item = "mcl_mobitems:string 1", chance = 0.50}} }
     end
-
-    if core.get_item_group(item_name, "hardened_clay") > 0 or
-       string.find(item_name, "^mcl_colorblocks:hardened_clay") then
-        return {
-            output = "mcl_core:redsand 1",
-            time   = 1.1,
-            extra  = {{item = "mcl_core:clay_lump 1", chance = 0.25}},
-        }
+    if core.get_item_group(item_name, "hardened_clay") > 0 or string.find(item_name, "^mcl_colorblocks:hardened_clay") then
+        return { output = "mcl_core:redsand 1", time = 1.1, extra = {{item = "mcl_core:clay_lump 1", chance = 0.25}} }
     end
-
     if core.get_item_group(item_name, "flower") > 0 then
         local res = core.get_craft_result({method = "normal", width = 1, items = {ItemStack(item_name .. " 1")}})
         if res and res.item and not res.item:is_empty() then
@@ -166,22 +177,13 @@ local function get_crushing_recipe_for_item(item_name, stack)
             return {
                 output = dname .. " " .. (dcnt * 2),
                 time   = 0.9,
-                extra  = {
-                    {item = dname .. " 1",          chance = 0.50},
-                    {item = "mcl_dyes:green 1",     chance = 0.10},
-                },
+                extra  = {{item = dname .. " 1", chance = 0.50}, {item = "mcl_dyes:green 1", chance = 0.10}},
             }
         end
     end
-
     if core.get_item_group(item_name, "leaves") > 0 then
-        return {
-            output = "mcl_core:stick 1",
-            time   = 0.8,
-            extra  = {{item = "mcl_bone_meal:bone_meal 1", chance = 0.20}},
-        }
+        return { output = "mcl_core:stick 1", time = 0.8, extra = {{item = "mcl_bone_meal:bone_meal 1", chance = 0.20}} }
     end
-
     if string.find(item_name, "horse_armor") then
         if string.find(item_name, "iron") then
             return {output = "mcl_core:iron_ingot 2", time = 1.6, extra = {{item = "mcl_core:iron_nugget 4", chance = 0.50}}}
@@ -209,7 +211,6 @@ local function get_crushing_recipe_for_item(item_name, stack)
         end
         local is_heavy = (string.find(item_name, "chestplate") or string.find(item_name, "leggings") or
                           string.find(item_name, "pick") or string.find(item_name, "axe"))
-
         if string.find(item_name, "netherite_") then
             return {output = "mcl_core:diamond 1", time = 2.4, xp = 4, extra = {{item = "mcl_nether:netherite_scrap 1", chance = 0.50 * wear_ratio}}}
         elseif string.find(item_name, "diamond_") then
@@ -226,115 +227,9 @@ local function get_crushing_recipe_for_item(item_name, stack)
     return nil
 end
 
-local function add_smooth_disc(boxes, axis_mode, a1, a2, radius, steps)
-    local step_size = (radius * 2) / steps
-    for i = 0, steps - 1 do
-        local u1  = -radius + i * step_size
-        local u2  = u1 + step_size
-        local mid = (u1 + u2) * 0.5
-        local half_chord = math.sqrt(math.max(0, radius * radius - mid * mid))
-        if half_chord > 0.01 then
-            if axis_mode == "x" then
-                boxes[#boxes + 1] = {a1, u1, -half_chord, a2, u2, half_chord}
-                boxes[#boxes + 1] = {a1, -half_chord, u1, a2, half_chord, u2}
-            else
-                boxes[#boxes + 1] = {u1, a1, -half_chord, u2, a2, half_chord}
-                boxes[#boxes + 1] = {-half_chord, a1, u1, half_chord, a2, u2}
-            end
-        end
-    end
-end
-
-local function build_circular_crushing_wheel_boxes(axis_mode)
-    local boxes = {}
-    if axis_mode == "x" then
-        boxes[#boxes + 1] = {-8/16, -3/16, -3/16,  8/16,  3/16,  3/16}
-    else
-        boxes[#boxes + 1] = {-3/16, -8/16, -3/16,  3/16,  8/16,  3/16}
-    end
-
-    add_smooth_disc(boxes, axis_mode, -6.5/16, 6.5/16, 6.4/16, 16)
-    local rings = {
-        {-6.2/16, -4.6/16},
-        {-2.8/16, -0.9/16},
-        { 0.9/16,  2.8/16},
-        { 4.6/16,  6.2/16},
-    }
-    for _, r in ipairs(rings) do
-        add_smooth_disc(boxes, axis_mode, r[1], r[2], 7.6/16, 20)
-    end
-
-    local tooth_spans = {
-        {-1.1/16, 1.1/16, 8.0/16},
-        {-4.2/16, -2.6/16, 7.85/16},
-        { 2.6/16,  4.2/16, 7.85/16},
-    }
-    for _, ts in ipairs(tooth_spans) do
-        local u1, u2, ext = ts[1], ts[2], ts[3]
-        if axis_mode == "x" then
-            boxes[#boxes + 1] = {-6.0/16, u1, -ext, 6.0/16, u2, ext}
-            boxes[#boxes + 1] = {-6.0/16, -ext, u1, 6.0/16, ext, u2}
-        else
-            boxes[#boxes + 1] = {u1, -6.0/16, -ext, u2, 6.0/16, ext}
-            boxes[#boxes + 1] = {-ext, -6.0/16, u1, ext, 6.0/16, u2}
-        end
-    end
-    return boxes
-end
-
-local WHEEL_BOXES_UPRIGHT = build_circular_crushing_wheel_boxes("x")
-local WHEEL_BOXES_FLAT    = build_circular_crushing_wheel_boxes("y")
-
-local HUB_COLLISION_BOX = {
-    type  = "fixed",
-    fixed = {{-3/16, -3/16, -3/16, 3/16, 3/16, 3/16}},
-}
-
-local WHEEL_SELECTION_BOX = {
-    type  = "fixed",
-    fixed = {{-7/16, -7/16, -7/16, 7/16, 7/16, 7/16}},
-}
-
-core.register_node(MESH_UPRIGHT_NAME, {
-    description         = "Crushing Wheel Upright Rotor Mesh",
-    drawtype            = "nodebox",
-    paramtype           = "light",
-    sunlight_propagates = true,
-    tiles = {
-        STONE_TEX,
-        STONE_TEX,
-        HUB_AXLE_TEX,
-        HUB_AXLE_TEX,
-        GROOVE_TEX,
-        GROOVE_TEX,
-    },
-    node_box = {
-        type  = "fixed",
-        fixed = WHEEL_BOXES_UPRIGHT,
-    },
-    groups = {not_in_creative_inventory = 1},
-})
-
-core.register_node(MESH_FLAT_NAME, {
-    description         = "Crushing Wheel Flat Rotor Mesh",
-    drawtype            = "nodebox",
-    paramtype           = "light",
-    sunlight_propagates = true,
-    tiles = {
-        HUB_AXLE_TEX,
-        HUB_AXLE_TEX,
-        STONE_TEX,
-        STONE_TEX,
-        GROOVE_TEX,
-        GROOVE_TEX,
-    },
-    node_box = {
-        type  = "fixed",
-        fixed = WHEEL_BOXES_FLAT,
-    },
-    groups = {not_in_creative_inventory = 1},
-})
-
+-- ============================================================================
+-- ORIENTATION, AXLE & POWER HELPERS
+-- ============================================================================
 function kinetica.is_crushing_wheel(name)
     return name == IDLE_NAME or name == ACTIVE_NAME
 end
@@ -349,22 +244,22 @@ function kinetica.get_crushing_wheel_axis(param2)
     }
 end
 
-local function normalize_wheel_param2(axis)
-    if axis.y ~= 0 then
-        return 4
-    elseif axis.x ~= 0 then
-        return 1
-    else
-        return 0
-    end
+local function axis_to_key(axis)
+    if axis.y ~= 0 then return "Y"
+    elseif axis.x ~= 0 then return "X"
+    else return "Z" end
 end
 
-local function get_upright_wheel_yaw(axis)
-    if axis.x ~= 0 then
-        return 0
-    else
-        return math.pi * 0.5
-    end
+local function axis_key_to_mesh(ax_key)
+    if ax_key == "Y" then return CONFIG.MESH_Y
+    elseif ax_key == "X" then return CONFIG.MESH_X
+    else return CONFIG.MESH_Z end
+end
+
+local function normalize_wheel_param2(axis)
+    if axis.y ~= 0 then return 4
+    elseif axis.x ~= 0 then return 1
+    else return 0 end
 end
 
 local function calc_wheel_demand_ku(rpm)
@@ -401,65 +296,22 @@ local function neighbor_has_port_facing_wheel(enode, ename, emeta, axis, dir_to_
     if kinetica.has_axle_port and kinetica.has_axle_port(enode, dir_to_wheel) then
         return true
     end
-    if (kinetica.is_shaft and kinetica.is_shaft(ename)) or
-       core.get_item_group(ename, "shaft") > 0 or
-       string.find(ename, "shaft") then
+    if (kinetica.is_shaft and kinetica.is_shaft(ename)) or (kinetica.is_cogwheel and kinetica.is_cogwheel(ename)) then
         local s_ax = get_node_abs_axis(enode.param2)
         return (s_ax.x == axis.x and s_ax.y == axis.y and s_ax.z == axis.z)
     end
-    if (kinetica.is_cogwheel and kinetica.is_cogwheel(ename)) or
-       core.get_item_group(ename, "cogwheel") > 0 or
-       string.find(ename, "cog") then
-        local c_ax = get_node_abs_axis(enode.param2)
-        return (c_ax.x == axis.x and c_ax.y == axis.y and c_ax.z == axis.z)
-    end
     if (kinetica.is_gearbox and kinetica.is_gearbox(ename)) or string.find(ename, "gearbox") then
         local is_vert = (string.find(ename, "vertical") ~= nil)
-        if not is_vert then
-            return (axis.y == 0)
-        else
-            if axis.y ~= 0 then
-                return true
-            end
-            local fdir = core.facedir_to_dir((enode.param2 or 0) % 4) or {x = 0, y = 0, z = 1}
-            return (math.abs(fdir.x) == axis.x and math.abs(fdir.z) == axis.z)
-        end
-    end
-    if (kinetica.is_chain_drive and kinetica.is_chain_drive(ename)) or string.find(ename, "chain_drive") then
-        local cd_ax = get_node_abs_axis(enode.param2)
-        return (cd_ax.x == axis.x and cd_ax.y == axis.y and cd_ax.z == axis.z)
-    end
-    if (kinetica.is_speed_controller and kinetica.is_speed_controller(ename)) or string.find(ename, "speed_controller") then
-        if axis.y ~= 0 then return false end
+        if not is_vert then return (axis.y == 0) end
+        if axis.y ~= 0 then return true end
         local fdir = core.facedir_to_dir((enode.param2 or 0) % 4) or {x = 0, y = 0, z = 1}
         return (math.abs(fdir.x) == axis.x and math.abs(fdir.z) == axis.z)
     end
-    if (kinetica.is_belt and kinetica.is_belt(ename)) or string.find(ename, "belt") then
-        if emeta:get_int("has_shaft") ~= 1 or axis.y ~= 0 then
-            return false
-        end
-        local bdir = core.facedir_to_dir((enode.param2 or 0) % 4) or {x = 0, y = 0, z = 1}
-        local pulley_ax_x = math.abs(bdir.z)
-        local pulley_ax_z = math.abs(bdir.x)
-        return (pulley_ax_x == axis.x and pulley_ax_z == axis.z)
+    if (kinetica.is_chain_drive and kinetica.is_chain_drive(ename)) then
+        local cd_ax = get_node_abs_axis(enode.param2)
+        return (cd_ax.x == axis.x and cd_ax.y == axis.y and cd_ax.z == axis.z)
     end
-    if ename == "kinetica:water_wheel_big" or
-       (kinetica.is_water_wheel and kinetica.is_water_wheel(ename)) or
-       string.find(ename, "water_wheel") then
-        if axis.y ~= 0 then return false end
-        local canon_p2 = (enode.param2 or 0) % 2
-        local bdir     = core.facedir_to_dir(canon_p2) or {x = 0, y = 0, z = 1}
-        return (math.abs(bdir.x) == axis.x and math.abs(bdir.z) == axis.z)
-    end
-    if (kinetica.is_turbine and kinetica.is_turbine(ename)) or string.find(ename, "turbine") or string.find(ename, "windmill") then
-        if axis.y ~= 0 then return false end
-        local fdir = core.facedir_to_dir((enode.param2 or 0) % 4) or {x = 0, y = 0, z = 1}
-        return (math.abs(dir_to_wheel.x) == math.abs(fdir.x) and math.abs(dir_to_wheel.z) == math.abs(fdir.z))
-    end
-    if core.get_item_group(ename, "rotational_source") > 0 or
-       core.get_item_group(ename, "kinetic_source") > 0 or
-       emeta:get_float("rpm") > 0 or
-       emeta:get_float("source_rpm") > 0 then
+    if core.get_item_group(ename, "rotational_source") > 0 or emeta:get_float("rpm") > 0 or emeta:get_float("source_rpm") > 0 then
         return true
     end
     return false
@@ -473,7 +325,6 @@ local function read_wheel_direct_power(pos, axis, meta)
             return true, rpm, sup, ava, spn
         end
     end
-
     local ends = {
         {x =  axis.x, y =  axis.y, z =  axis.z},
         {x = -axis.x, y = -axis.y, z = -axis.z},
@@ -481,10 +332,9 @@ local function read_wheel_direct_power(pos, axis, meta)
     for _, d in ipairs(ends) do
         local epos  = {x = pos.x + d.x, y = pos.y + d.y, z = pos.z + d.z}
         local enode = core.get_node(epos)
-        local ename = enode.name
         local emeta = core.get_meta(epos)
         local rev   = {x = -d.x, y = -d.y, z = -d.z}
-        if neighbor_has_port_facing_wheel(enode, ename, emeta, axis, rev) then
+        if neighbor_has_port_facing_wheel(enode, enode.name, emeta, axis, rev) then
             if kinetica.get_node_power then
                 local npow, nrpm, nsup, nava, nspn = kinetica.get_node_power(epos, emeta)
                 if npow and nrpm >= CONFIG.MIN_RPM then
@@ -496,7 +346,6 @@ local function read_wheel_direct_power(pos, axis, meta)
     return false, 0, 0, 0, 1
 end
 
-
 local function is_valid_middle_space(name)
     if not name or name == "air" then return true end
     if kinetica.is_belt and kinetica.is_belt(name) then return true end
@@ -507,132 +356,92 @@ local function is_valid_middle_space(name)
     if name == "kinetica:depot" or core.get_item_group(name, "kinetica_depot") > 0 then return true end
     if kinetica.is_chute and kinetica.is_chute(name) then return true end
     local ndef = core.registered_nodes[name]
-    if ndef and (not ndef.walkable or ndef.buildable_to) then
-        return true
-    end
+    if ndef and (not ndef.walkable or ndef.buildable_to) then return true end
     return false
 end
 
--- Create-Mod style pairing: requires opposite rotation (my_spin == -p_spin) and
--- calculates dynamic intake/output feed_dir from the 3D cross product (axis x d) * spin
+-- Locked to Create-style 1-block gap (dist = 2) so fixed 2.08-block stone wheels kiss cleanly over the seam!
 local function find_paired_wheel(pos, axis, my_pow, my_rpm, my_sup, my_ava, my_spin)
-    local perp_dirs = {}
+    local perp_dirs
     if axis.y ~= 0 then
-        perp_dirs = {
-            {x =  1, y = 0, z =  0},
-            {x = -1, y = 0, z =  0},
-            {x =  0, y = 0, z =  1},
-            {x =  0, y = 0, z = -1},
-        }
+        perp_dirs = {{x = 1, y = 0, z = 0}, {x = -1, y = 0, z = 0}, {x = 0, y = 0, z = 1}, {x = 0, y = 0, z = -1}}
     elseif axis.x ~= 0 then
-        perp_dirs = {
-            {x = 0, y =  0, z =  1},
-            {x = 0, y =  0, z = -1},
-            {x = 0, y =  1, z =  0},
-            {x = 0, y = -1, z =  0},
-        }
+        perp_dirs = {{x = 0, y = 0, z = 1}, {x = 0, y = 0, z = -1}, {x = 0, y = 1, z = 0}, {x = 0, y = -1, z = 0}}
     else
-        perp_dirs = {
-            {x =  1, y =  0, z = 0},
-            {x = -1, y =  0, z = 0},
-            {x =  0, y =  1, z = 0},
-            {x =  0, y = -1, z = 0},
-        }
+        perp_dirs = {{x = 1, y = 0, z = 0}, {x = -1, y = 0, z = 0}, {x = 0, y = 1, z = 0}, {x = 0, y = -1, z = 0}}
     end
 
+    local dist = 2
     for _, d in ipairs(perp_dirs) do
-        for dist = 1, 2 do
-            local ppos  = {x = pos.x + d.x * dist, y = pos.y + d.y * dist, z = pos.z + d.z * dist}
-            local pnode = core.get_node(ppos)
-            if kinetica.is_crushing_wheel(pnode.name) then
-                local p_axis = kinetica.get_crushing_wheel_axis(pnode.param2)
-                if p_axis.x == axis.x and p_axis.y == axis.y and p_axis.z == axis.z then
-                    local mid_ok  = true
-                    local mid_pos = {x = pos.x + d.x, y = pos.y + d.y, z = pos.z + d.z}
-                    if dist == 2 then
-                        mid_ok = is_valid_middle_space(core.get_node(mid_pos).name)
+        local ppos  = {x = pos.x + d.x * dist, y = pos.y + d.y * dist, z = pos.z + d.z * dist}
+        local pnode = core.get_node(ppos)
+        if kinetica.is_crushing_wheel(pnode.name) then
+            local p_axis = kinetica.get_crushing_wheel_axis(pnode.param2)
+            if p_axis.x == axis.x and p_axis.y == axis.y and p_axis.z == axis.z then
+                local mid_pos = {x = pos.x + d.x, y = pos.y + d.y, z = pos.z + d.z}
+                if is_valid_middle_space(core.get_node(mid_pos).name) then
+                    local pmeta = core.get_meta(ppos)
+                    local p_pow, p_rpm, p_sup, p_ava, p_spin = read_wheel_direct_power(ppos, p_axis, pmeta)
+
+                    local eff_pow       = my_pow
+                    local eff_rpm       = my_pow and my_rpm or 0
+                    local eff_sup       = my_sup
+                    local eff_ava       = my_ava
+                    local eff_spin      = my_spin
+                    local both_powered  = (my_pow and p_pow and my_rpm >= CONFIG.MIN_RPM and p_rpm >= CONFIG.MIN_RPM)
+                    local opposite_spin = both_powered and (my_spin ~= 0) and (p_spin ~= 0) and (my_spin == -p_spin)
+                    local same_spin_err = both_powered and (my_spin ~= 0) and (my_spin == p_spin)
+                    local pair_ready    = opposite_spin
+                    local pair_rpm      = pair_ready and math.min(my_rpm, p_rpm) or 0
+
+                    local is_master = (pos.x < ppos.x) or
+                                      (pos.x == ppos.x and pos.y < ppos.y) or
+                                      (pos.x == ppos.x and pos.y == ppos.y and pos.z < ppos.z)
+
+                    local seam_pos = {
+                        x = (pos.x + ppos.x) * 0.5,
+                        y = (pos.y + ppos.y) * 0.5,
+                        z = (pos.z + ppos.z) * 0.5,
+                    }
+
+                    local cx = (axis.y * d.z) - (axis.z * d.y)
+                    local cy = (axis.z * d.x) - (axis.x * d.z)
+                    local cz = (axis.x * d.y) - (axis.y * d.x)
+                    local s  = (eff_spin ~= 0) and eff_spin or 1
+                    if CONFIG.INVERT_SEAM_FLOW then s = -s end
+
+                    local feed_dir = {
+                        x = (cx ~= 0) and ((cx * s > 0) and 1 or -1) or 0,
+                        y = (cy ~= 0) and ((cy * s > 0) and 1 or -1) or 0,
+                        z = (cz ~= 0) and ((cz * s > 0) and 1 or -1) or 0,
+                    }
+                    if feed_dir.x == 0 and feed_dir.y == 0 and feed_dir.z == 0 then
+                        feed_dir = {x = 0, y = -1, z = 0}
                     end
 
-                    if mid_ok then
-                        local pmeta = core.get_meta(ppos)
-                        local p_pow, p_rpm, p_sup, p_ava, p_spin = read_wheel_direct_power(ppos, p_axis, pmeta)
-
-                        local eff_pow       = my_pow
-                        local eff_rpm       = my_pow and my_rpm or 0
-                        local eff_sup       = my_sup
-                        local eff_ava       = my_ava
-                        local eff_spin      = my_spin
-                        local both_powered  = (my_pow and p_pow and my_rpm >= CONFIG.MIN_RPM and p_rpm >= CONFIG.MIN_RPM)
-                        local opposite_spin = both_powered and (my_spin ~= 0) and (p_spin ~= 0) and (my_spin == -p_spin)
-                        local same_spin_err = both_powered and (my_spin ~= 0) and (my_spin == p_spin)
-                        local pair_ready    = opposite_spin
-                        local pair_rpm      = pair_ready and math.min(my_rpm, p_rpm) or 0
-
-                        if CONFIG.ALLOW_GEAR_MESH_PARTNER and not both_powered then
-                            eff_pow  = my_pow or p_pow
-                            eff_rpm  = my_pow and my_rpm or (p_pow and p_rpm or 0)
-                            eff_sup  = my_pow and my_sup or (p_pow and p_sup or 0)
-                            eff_ava  = my_pow and my_ava or (p_pow and p_ava or 0)
-                            eff_spin = my_pow and my_spin or (p_pow and (-p_spin) or 1)
-                            if eff_pow and eff_rpm >= CONFIG.MIN_RPM then
-                                pair_ready = true
-                                pair_rpm   = eff_rpm
-                            end
-                        end
-
-                        local is_master = (pos.x < ppos.x) or
-                                          (pos.x == ppos.x and pos.y < ppos.y) or
-                                          (pos.x == ppos.x and pos.y == ppos.y and pos.z < ppos.z)
-
-                        local seam_pos = {
-                            x = (pos.x + ppos.x) * 0.5,
-                            y = (pos.y + ppos.y) * 0.5,
-                            z = (pos.z + ppos.z) * 0.5,
-                        }
-
-                        -- Cross product (axis x d) * eff_spin gives the exact tangent velocity at the center seam
-                        local cx = (axis.y * d.z) - (axis.z * d.y)
-                        local cy = (axis.z * d.x) - (axis.x * d.z)
-                        local cz = (axis.x * d.y) - (axis.y * d.x)
-                        local s  = (eff_spin ~= 0) and eff_spin or 1
-                        if CONFIG.INVERT_SEAM_FLOW then
-                            s = -s
-                        end
-
-                        local feed_dir = {
-                            x = (cx ~= 0) and ((cx * s > 0) and 1 or -1) or 0,
-                            y = (cy ~= 0) and ((cy * s > 0) and 1 or -1) or 0,
-                            z = (cz ~= 0) and ((cz * s > 0) and 1 or -1) or 0,
-                        }
-
-                        if feed_dir.x == 0 and feed_dir.y == 0 and feed_dir.z == 0 then
-                            feed_dir = {x = 0, y = -1, z = 0}
-                        end
-
-                        local inward_vis_spin = (eff_spin ~= 0) and eff_spin or CONFIG.SOLO_SPIN_DIR
-                        if CONFIG.UPRIGHT_FORCE_DOWNWARD_FEED and axis.y == 0 and d.y == 0 and feed_dir.y > 0 then
-                            feed_dir.y      = -1
-                            inward_vis_spin = -inward_vis_spin
-                        end
-
-                        return {
-                            partner_pos     = ppos,
-                            dir_to_part     = d,
-                            dist            = dist,
-                            is_master       = is_master,
-                            seam_pos        = seam_pos,
-                            eff_pow         = eff_pow,
-                            eff_rpm         = eff_rpm,
-                            eff_sup         = eff_sup,
-                            eff_ava         = eff_ava,
-                            eff_spin        = eff_spin,
-                            pair_ready      = pair_ready,
-                            same_spin_err   = same_spin_err,
-                            pair_rpm        = pair_rpm,
-                            feed_dir        = feed_dir,
-                            inward_vis_spin = inward_vis_spin,
-                        }
+                    local inward_vis_spin = (eff_spin ~= 0) and eff_spin or CONFIG.SOLO_SPIN_DIR
+                    if CONFIG.UPRIGHT_FORCE_DOWNWARD_FEED and axis.y == 0 and d.y == 0 and feed_dir.y > 0 then
+                        feed_dir.y      = -1
+                        inward_vis_spin = -inward_vis_spin
                     end
+
+                    return {
+                        partner_pos     = ppos,
+                        dir_to_part     = d,
+                        dist            = dist,
+                        is_master       = is_master,
+                        seam_pos        = seam_pos,
+                        eff_pow         = eff_pow,
+                        eff_rpm         = eff_rpm,
+                        eff_sup         = eff_sup,
+                        eff_ava         = eff_ava,
+                        eff_spin        = eff_spin,
+                        pair_ready      = pair_ready,
+                        same_spin_err   = same_spin_err,
+                        pair_rpm        = pair_rpm,
+                        feed_dir        = feed_dir,
+                        inward_vis_spin = inward_vis_spin,
+                    }
                 end
             end
         end
@@ -640,125 +449,165 @@ local function find_paired_wheel(pos, axis, my_pow, my_rpm, my_sup, my_ava, my_s
     return nil
 end
 
+-- ============================================================================
+-- 3D CREATE-STYLE CRUSHING WHEEL ENTITY (ZERO GIMBAL LOCK + FIXED SIZE)
+-- ============================================================================
+local active_wheel_entities = {}
+local RENDER_DIST_SQ = CONFIG.ACTIVE_RENDER_DIST * CONFIG.ACTIVE_RENDER_DIST
+
+local function compute_wheel_euler(ax_key, angle)
+    if ax_key == "Y" then
+        return {x = 0, y = angle, z = 0}
+    elseif ax_key == "X" then
+        return {x = angle, y = 0, z = 0}
+    else
+        return {x = 0, y = 0, z = angle}
+    end
+end
+
+local function any_player_near(pos, max_dist_sq)
+    for _, player in ipairs(core.get_connected_players()) do
+        local p = player:get_pos()
+        if p then
+            local dx, dy, dz = p.x - pos.x, p.y - pos.y, p.z - pos.z
+            if (dx * dx + dy * dy + dz * dz) <= max_dist_sq then return true end
+        end
+    end
+    return false
+end
+
+local VS = CONFIG.WHEEL_VISUAL_SCALE
+
 core.register_entity(ENTITY_NAME, {
     initial_properties = {
         physical             = false,
         collide_with_objects = false,
         pointable            = false,
-        visual               = "wielditem",
-        wield_item           = MESH_UPRIGHT_NAME,
-        visual_size          = {
-            x = 0.6667,
-            y = 0.6667 * CONFIG.WHEEL_SCALE_BELT_GAP,
-            z = 0.6667 * CONFIG.WHEEL_SCALE_BELT_GAP,
-        },
+        visual               = "mesh",
+        mesh                 = CONFIG.MESH_Z,
+        textures             = {WHEEL_TEX},
+        visual_size          = {x = VS, y = VS, z = VS},
+        backface_culling     = false,
         static_save          = false,
         shaded               = true,
     },
 
-    on_activate = function(self, staticdata)
+    on_activate = function(self)
         self.object:set_armor_groups({immortal = 1})
-        self.angle   = 0
-        self.speed   = 0
-        self.yaw     = 0
-        self.is_flat = false
-        self.scale   = CONFIG.WHEEL_SCALE_BELT_GAP
+        self.angle      = 0
+        self.speed      = 0
+        self.axis_key   = "Z"
+        self._step_acc  = 0
+        self._check_acc = 0
+        self._sleeping  = false
 
-        core.after(0.2, function()
-            if self.object and self.object:get_luaentity() then
-                local pos = self.object:get_pos()
-                if pos then
-                    local node = core.get_node(vector.round(pos))
-                    if not kinetica.is_crushing_wheel(node.name) then
-                        self.object:remove()
-                    end
+        local pos = self.object:get_pos()
+        if pos then
+            local bpos = vector.round(pos)
+            local node = core.get_node(bpos)
+            if kinetica.is_crushing_wheel(node.name) then
+                local hk = core.hash_node_position(bpos)
+                if active_wheel_entities[hk] and active_wheel_entities[hk] ~= self.object and active_wheel_entities[hk]:get_luaentity() then
+                    self.object:remove()
+                    return
                 end
+                active_wheel_entities[hk] = self.object
+                self._bpos    = bpos
+                self._bhash   = hk
+                self.axis_key = axis_to_key(kinetica.get_crushing_wheel_axis(node.param2))
+                self.object:set_properties({
+                    mesh        = axis_key_to_mesh(self.axis_key),
+                    textures    = {WHEEL_TEX},
+                    visual_size = {x = VS, y = VS, z = VS},
+                })
+                self.object:set_rotation(compute_wheel_euler(self.axis_key, self.angle))
+            else
+                self.object:remove()
             end
-        end)
+        end
     end,
 
     on_step = function(self, dtime)
-        if self.speed and self.speed ~= 0 then
-            self.angle = self.angle + (self.speed * dtime)
-            if self.angle > math.pi * 2 then self.angle = self.angle - (math.pi * 2) end
-            if self.angle < -math.pi * 2 then self.angle = self.angle + (math.pi * 2) end
-
-            if self.is_flat then
-                self.object:set_rotation({x = 0, y = self.angle, z = 0})
-            else
-                self.object:set_rotation({x = self.angle, y = self.yaw or 0, z = 0})
+        self._check_acc = (self._check_acc or 0) + dtime
+        if self._check_acc >= CONFIG.PLAYER_CHECK_INTERVAL then
+            self._check_acc = 0
+            local bpos = self._bpos
+            if not bpos or not kinetica.is_crushing_wheel(core.get_node(bpos).name) then
+                if self._bhash and active_wheel_entities[self._bhash] == self.object then
+                    active_wheel_entities[self._bhash] = nil
+                end
+                self.object:remove()
+                return
             end
+            self._sleeping = not any_player_near(bpos, RENDER_DIST_SQ)
         end
+
+        if self._sleeping or not self.speed or self.speed == 0 then return end
+
+        self._step_acc = (self._step_acc or 0) + dtime
+        if self._step_acc < CONFIG.ENTITY_STEP_INTERVAL then return end
+        local dt = self._step_acc
+        self._step_acc = 0
+
+        self.angle = (self.angle + self.speed * dt) % (math.pi * 2)
+        self.object:set_rotation(compute_wheel_euler(self.axis_key or "Z", self.angle))
     end,
 })
 
-local function sync_crushing_wheel_entity(pos, axis, speed_rad, scale_mult)
-    local wheel_obj = nil
-    for _, obj in ipairs(core.get_objects_inside_radius(pos, 0.5)) do
-        local luaent = obj:get_luaentity()
-        if luaent and luaent.name == ENTITY_NAME then
-            if not wheel_obj then
-                wheel_obj = obj
-            else
-                obj:remove()
+local function sync_crushing_wheel_entity(pos, axis, speed_rad)
+    local hk     = core.hash_node_position(pos)
+    local ax_key = axis_to_key(axis)
+    local mesh   = axis_key_to_mesh(ax_key)
+
+    local wheel_obj = active_wheel_entities[hk]
+    if not (wheel_obj and wheel_obj:get_luaentity()) then
+        wheel_obj = nil
+        for _, obj in ipairs(core.get_objects_inside_radius(pos, 0.55)) do
+            local le = obj:get_luaentity()
+            if le and le.name == ENTITY_NAME then
+                if not wheel_obj then wheel_obj = obj else obj:remove() end
             end
         end
-    end
-
-    if not wheel_obj then
-        wheel_obj = core.add_entity(pos, ENTITY_NAME)
+        if not wheel_obj then wheel_obj = core.add_entity(pos, ENTITY_NAME) end
+        active_wheel_entities[hk] = wheel_obj
     end
 
     if wheel_obj then
-        local luaent = wheel_obj:get_luaentity()
-        if luaent then
-            local want_flat = (axis.y ~= 0)
-            local want_item = want_flat and MESH_FLAT_NAME or MESH_UPRIGHT_NAME
-            local vs
-            if want_flat then
-                vs = {
-                    x = 0.6667 * scale_mult,
-                    y = 0.6667,
-                    z = 0.6667 * scale_mult,
-                }
-            else
-                vs = {
-                    x = 0.6667,
-                    y = 0.6667 * scale_mult,
-                    z = 0.6667 * scale_mult,
-                }
-            end
-
-            if luaent.is_flat ~= want_flat or math.abs((luaent.scale or 0) - scale_mult) > 0.01 then
-                luaent.is_flat = want_flat
-                luaent.scale   = scale_mult
+        local le = wheel_obj:get_luaentity()
+        if le then
+            local ax_changed = (le.axis_key ~= ax_key)
+            le._bpos    = {x = pos.x, y = pos.y, z = pos.z}
+            le._bhash   = hk
+            le.axis_key = ax_key
+            le.speed    = speed_rad
+            if ax_changed then
                 wheel_obj:set_properties({
-                    wield_item  = want_item,
-                    visual_size = vs,
+                    mesh        = mesh,
+                    textures    = {WHEEL_TEX},
+                    visual_size = {x = VS, y = VS, z = VS},
                 })
-            end
-
-            luaent.yaw   = get_upright_wheel_yaw(axis)
-            luaent.speed = speed_rad
-
-            if want_flat then
-                wheel_obj:set_rotation({x = 0, y = luaent.angle or 0, z = 0})
-            else
-                wheel_obj:set_rotation({x = luaent.angle or 0, y = luaent.yaw, z = 0})
+                wheel_obj:set_rotation(compute_wheel_euler(ax_key, le.angle or 0))
             end
         end
     end
 end
 
 local function remove_wheel_entity(pos)
+    local hk = core.hash_node_position(pos)
+    local cached = active_wheel_entities[hk]
+    if cached then
+        cached:remove()
+        active_wheel_entities[hk] = nil
+    end
     for _, obj in ipairs(core.get_objects_inside_radius(pos, 0.65)) do
         local le = obj:get_luaentity()
-        if le and le.name == ENTITY_NAME then
-            obj:remove()
-        end
+        if le and le.name == ENTITY_NAME then obj:remove() end
     end
 end
 
+-- ============================================================================
+-- TELEMETRY, CRUSHING ENGINE & TIMER
+-- ============================================================================
 local function dir_to_compass(v)
     if not v then return "Top (+Y) -> Down (-Y)" end
     if v.y < 0 then return "From TOP (+Y) -> Down (-Y)" end
@@ -784,18 +633,18 @@ local function format_crushing_wheel_glasses_info(pos, node)
     local used    = (supply > 0) and math.max(0, supply - avail) or 0
 
     local orient_str = (axis.y ~= 0) and "Laying Flat (Vertical Y Axle)" or "Standing Upright (Horiz Axle)"
-    local pair_str   = "Unpaired (Place 2nd Wheel Next to Rim)"
+    local pair_str   = "Unpaired (Leave 1-Block Gap to 2nd Wheel)"
     local feed_str   = (axis.y ~= 0) and "Matches Opposite Spin Direction" or "Matches Opposite Spin (Top/Bottom)"
     local item_str   = ""
     local prog_pct   = 0
-    local state_str  = "IDLE (Connect Energy Port to Axle)"
+    local state_str  = "IDLE (Connect Shaft to Axle)"
     local speed_mult = 0.0
 
     if pair then
         local mmeta = pair.is_master and meta or core.get_meta(pair.partner_pos)
         item_str    = mmeta:get_string("crushing_item")
         prog_pct    = mmeta:get_int("crush_pct")
-        pair_str    = (pair.dist == 2) and "Paired (Touching Over Middle Gap/Belt)" or "Paired (Touching Directly)"
+        pair_str    = "Paired (1-Block Center Seam)"
         feed_str    = dir_to_compass(pair.feed_dir)
 
         if pair.same_spin_err then
@@ -805,17 +654,11 @@ local function format_crushing_wheel_glasses_info(pos, node)
             state_str  = (item_str ~= "") and ("CRUSHING (" .. item_str .. ")") or "PAIRED & SPINNING OPPOSITE"
         elseif eff_pow and eff_rpm >= CONFIG.MIN_RPM then
             state_str = "SPINNING (Power Partner Wheel Opposite!)"
-        elseif eff_pow and eff_rpm > 0 then
-            state_str = string.format("TOO SLOW (Min %d RPM)", CONFIG.MIN_RPM)
         else
-            state_str = "PAIRED (Connect Energy Port to Axle)"
+            state_str = "PAIRED (Connect Shaft to Axle)"
         end
     elseif eff_pow then
-        if eff_rpm < CONFIG.MIN_RPM then
-            state_str = string.format("TOO SLOW (Min %d RPM)", CONFIG.MIN_RPM)
-        else
-            state_str = "SPINNING SOLO (Place 2nd Wheel to Crush!)"
-        end
+        state_str = "SPINNING SOLO (Place 2nd Wheel 1 Block Across!)"
     end
 
     local T = kinetica.api and kinetica.api.telemetry or nil
@@ -834,7 +677,6 @@ local function format_crushing_wheel_glasses_info(pos, node)
         T.kv_row("Orientation", orient_str),
         T.kv_row("Wheel Pair",  pair_str),
         T.kv_row("In -> Out",   feed_str),
-        T.kv_row("Max Batch",   string.format("%d Items / Stack", CONFIG.MAX_BATCH_SIZE)),
         T.kv_row("Crushing",    (item_str ~= "") and item_str or "Waiting for Items"),
         T.kv_row("Progress",    T.draw_progress_bar(prog_pct, 100)),
         "└───────────────────────────────────",
@@ -857,9 +699,7 @@ local function spawn_crush_xp_orbs(seam_pos, feed_dir, total_xp)
         mcl_experience.throw_xp(xp_pos, total_xp)
     elseif core.registered_entities["mcl_experience:orb"] then
         local orb = core.add_entity(xp_pos, "mcl_experience:orb")
-        if orb and orb:get_luaentity() then
-            orb:get_luaentity()._xp = total_xp
-        end
+        if orb and orb:get_luaentity() then orb:get_luaentity()._xp = total_xp end
     end
 end
 
@@ -867,31 +707,23 @@ local function try_insert_into_container_or_depot(target_pos, stack)
     if not stack or stack:is_empty() then return stack end
     local tnode = core.get_node(target_pos)
     local tname = tnode.name
-
     local tmeta = core.get_meta(target_pos)
     local tinv  = tmeta and tmeta:get_inventory()
     if not tinv then return stack end
 
-    local is_depot = (tname == "kinetica:depot" or
-                      core.get_item_group(tname, "kinetica_depot") > 0 or
-                      string.find(tname, "depot") ~= nil)
-
-    local candidate_lists = is_depot
-        and {"output", "main"}
-        or  {"main", "input", "dst"}
+    local is_depot = (tname == "kinetica:depot" or core.get_item_group(tname, "kinetica_depot") > 0 or string.find(tname, "depot") ~= nil)
+    local candidate_lists = is_depot and {"output", "main"} or {"main", "input", "dst"}
 
     for _, listname in ipairs(candidate_lists) do
         if tinv:get_size(listname) > 0 and tinv:room_for_item(listname, stack) then
             local leftover = tinv:add_item(listname, stack)
             local timer    = core.get_node_timer(target_pos)
-            if timer and not timer:is_started() and
-               (is_depot or (kinetica.is_chute and kinetica.is_chute(tname)) or string.find(tname, "chute")) then
+            if timer and not timer:is_started() and (is_depot or (kinetica.is_chute and kinetica.is_chute(tname)) or string.find(tname, "chute")) then
                 timer:start(0.20)
             end
             return leftover
         end
     end
-
     return stack
 end
 
@@ -901,7 +733,6 @@ local function compute_safe_eject_pos(seam_pos, feed_dir)
         local below_node = core.get_node(below_pos)
         local below_def  = core.registered_nodes[below_node.name]
         local is_belt_below = (kinetica.is_belt and kinetica.is_belt(below_node.name)) or string.find(below_node.name, "belt")
-
         if below_node.name == "air" or (below_def and not below_def.walkable) then
             return {x = seam_pos.x, y = seam_pos.y - 0.52, z = seam_pos.z}
         elseif is_belt_below then
@@ -919,11 +750,7 @@ local function compute_safe_eject_pos(seam_pos, feed_dir)
             return {x = seam_pos.x, y = seam_pos.y + 0.30, z = seam_pos.z}
         end
     else
-        return {
-            x = seam_pos.x + feed_dir.x * 0.48,
-            y = seam_pos.y + 0.25,
-            z = seam_pos.z + feed_dir.z * 0.48,
-        }
+        return {x = seam_pos.x + feed_dir.x * 0.48, y = seam_pos.y + 0.25, z = seam_pos.z + feed_dir.z * 0.48}
     end
 end
 
@@ -944,16 +771,13 @@ local function eject_crushed_outputs(master_pos, partner_pos, seam_pos, feed_dir
     end
 
     local spawn_p = compute_safe_eject_pos(seam_pos, feed_dir)
-
     for _, out_str in ipairs(outputs) do
-        local resolved_str = resolve_valid_itemstring(out_str)
-        local stack        = ItemStack(resolved_str)
+        local stack = ItemStack(resolve_valid_itemstring(out_str))
         if not stack:is_empty() then
             for _, cpos in ipairs(check_containers) do
                 stack = try_insert_into_container_or_depot(cpos, stack)
                 if stack:is_empty() then break end
             end
-
             if not stack:is_empty() then
                 local obj = core.add_item(spawn_p, stack)
                 if obj then
@@ -964,38 +788,21 @@ local function eject_crushed_outputs(master_pos, partner_pos, seam_pos, feed_dir
                         ent._kinetica_crush_cd        = (core.get_us_time() / 1e6) + 2.50
                     end
                     obj:set_acceleration({x = 0, y = -9.81, z = 0})
-                    local vy = 0.10
-                    if feed_dir.y < 0 then
-                        vy = -1.0
-                    elseif feed_dir.y > 0 then
-                        vy = 2.6
-                    end
-                    obj:set_velocity({
-                        x = feed_dir.x * 1.4,
-                        y = vy,
-                        z = feed_dir.z * 1.4,
-                    })
+                    local vy = (feed_dir.y < 0) and -1.0 or ((feed_dir.y > 0) and 2.6 or 0.10)
+                    obj:set_velocity({x = feed_dir.x * 1.4, y = vy, z = feed_dir.z * 1.4})
                 end
             end
         end
     end
-
-    if total_xp and total_xp > 0 then
-        spawn_crush_xp_orbs(seam_pos, feed_dir, total_xp)
-    end
+    if total_xp and total_xp > 0 then spawn_crush_xp_orbs(seam_pos, feed_dir, total_xp) end
 end
 
--- Directional intake zone matching `feed_dir`: items are pulled in from the upstream side (-feed_dir)
 local function is_in_intake_zone(ipos, master_pos, partner_pos, seam_pos, axis, feed_dir)
     local rel_x = ipos.x - seam_pos.x
     local rel_y = ipos.y - seam_pos.y
     local rel_z = ipos.z - seam_pos.z
-
     local along = rel_x * feed_dir.x + rel_y * feed_dir.y + rel_z * feed_dir.z
-    if along < -2.10 or along > 0.55 then
-        return false
-    end
-
+    if along < -2.10 or along > 0.55 then return false end
     if feed_dir.y ~= 0 then
         local d1 = hypot2(ipos.x - master_pos.x,  ipos.z - master_pos.z)
         local d2 = hypot2(ipos.x - partner_pos.x, ipos.z - partner_pos.z)
@@ -1006,28 +813,23 @@ local function is_in_intake_zone(ipos, master_pos, partner_pos, seam_pos, axis, 
     end
 end
 
-local function pull_from_intake_inventories(seam_pos, master_pos, partner_pos, dist, feed_dir)
-    local candidates = {}
-    if dist == 2 then
-        candidates[#candidates + 1] = vector.round(seam_pos)
-    end
+local function pull_from_intake_inventories(seam_pos, master_pos, partner_pos, feed_dir)
     local in_off = {x = -feed_dir.x, y = -feed_dir.y, z = -feed_dir.z}
-    candidates[#candidates + 1] = vector.round({x = seam_pos.x + in_off.x, y = seam_pos.y + in_off.y, z = seam_pos.z + in_off.z})
-    candidates[#candidates + 1] = {x = master_pos.x  + in_off.x, y = master_pos.y  + in_off.y, z = master_pos.z  + in_off.z}
-    candidates[#candidates + 1] = {x = partner_pos.x + in_off.x, y = partner_pos.y + in_off.y, z = partner_pos.z + in_off.z}
-
+    local candidates = {
+        vector.round(seam_pos),
+        vector.round({x = seam_pos.x + in_off.x, y = seam_pos.y + in_off.y, z = seam_pos.z + in_off.z}),
+        {x = master_pos.x  + in_off.x, y = master_pos.y  + in_off.y, z = master_pos.z  + in_off.z},
+        {x = partner_pos.x + in_off.x, y = partner_pos.y + in_off.y, z = partner_pos.z + in_off.z},
+    }
     for _, cpos in ipairs(candidates) do
-        local cnode = core.get_node(cpos)
-        local cname = cnode.name
+        local cname = core.get_node(cpos).name
         local is_depot  = (cname == "kinetica:depot" or core.get_item_group(cname, "kinetica_depot") > 0 or string.find(cname, "depot"))
         local is_feeder = is_depot or (kinetica.is_chute and kinetica.is_chute(cname)) or string.find(cname, "chute") or string.find(cname, "hopper")
-
         if is_feeder then
             local cinv = core.get_meta(cpos):get_inventory()
             if cinv then
                 for _, lname in ipairs({"input", "main"}) do
-                    local sz = cinv:get_size(lname)
-                    for slot = 1, sz do
+                    for slot = 1, cinv:get_size(lname) do
                         local st = cinv:get_stack(lname, slot)
                         if not st:is_empty() and get_crushing_recipe_for_item(st:get_name(), st) then
                             local spawned = core.add_item({x = seam_pos.x, y = seam_pos.y + 0.15, z = seam_pos.z}, st)
@@ -1062,39 +864,27 @@ local function process_pair_crushing(master_pos, meta, axis, pair)
             for _, obj in ipairs(core.get_objects_inside_radius(seam_pos, 0.95)) do
                 local luaent = obj:get_luaentity()
                 if obj:is_player() or (luaent and (luaent.is_mob or luaent._cmi_is_mob or luaent.health)) then
-                    obj:punch(obj, 1.0, {
-                        full_punch_interval = 1.0,
-                        damage_groups       = {fleshy = scaled_hp},
-                    }, nil)
+                    obj:punch(obj, 1.0, {full_punch_interval = 1.0, damage_groups = {fleshy = scaled_hp}}, nil)
                 end
             end
         end
     end
 
-    pull_from_intake_inventories(seam_pos, master_pos, partner_pos, pair.dist, feed_dir)
+    pull_from_intake_inventories(seam_pos, master_pos, partner_pos, feed_dir)
 
-    local target_obj    = nil
-    local target_ent    = nil
-    local target_stack  = nil
-    local target_recipe = nil
-    local intake_items  = {}
+    local target_obj, target_ent, target_stack, target_recipe = nil, nil, nil, nil
+    local intake_items = {}
 
     for _, obj in ipairs(core.get_objects_inside_radius(seam_pos, 2.60)) do
         local ent  = obj:get_luaentity()
         local ipos = obj:get_pos()
 
-        if ent and ent.name ~= ENTITY_NAME and ipos and
-           is_in_intake_zone(ipos, master_pos, partner_pos, seam_pos, axis, feed_dir) then
-
+        if ent and ent.name ~= ENTITY_NAME and ipos and is_in_intake_zone(ipos, master_pos, partner_pos, seam_pos, axis, feed_dir) then
             if ent.name == "__builtin:falling_node" and ent.node and ent.node.name then
                 local fn_name = ent.node.name
                 obj:remove()
                 local spawned = core.add_item(ipos, ItemStack(fn_name .. " 1"))
-                if spawned then
-                    obj  = spawned
-                    ent  = spawned:get_luaentity()
-                    ipos = spawned:get_pos()
-                end
+                if spawned then obj = spawned; ent = spawned:get_luaentity(); ipos = spawned:get_pos() end
             end
 
             local same_pair_cd = (ent and ent._kinetica_crushed_by_pair == pair_hash) and
@@ -1103,58 +893,34 @@ local function process_pair_crushing(master_pos, meta, axis, pair)
             if ent and ent.name == "__builtin:item" and ent.itemstring and ent.itemstring ~= "" and not same_pair_cd then
                 local st  = ItemStack(ent.itemstring)
                 local rec = get_crushing_recipe_for_item(st:get_name(), st)
-
-                local dx         = seam_pos.x - ipos.x
-                local dz         = seam_pos.z - ipos.z
+                local dx, dz = seam_pos.x - ipos.x, seam_pos.z - ipos.z
                 local dist_horiz = hypot2(dx, dz)
-                local hold_y     = seam_pos.y + 0.15
-                local dist_3d    = math.sqrt(dx * dx + (hold_y - ipos.y) ^ 2 + dz * dz)
+                local hold_y = seam_pos.y + 0.15
 
-                -- Pull both crushable and non-crushable items toward the center seam
                 ent._kinetica_vacuumed = true
                 obj:set_acceleration({x = 0, y = 0, z = 0})
                 obj:set_velocity({x = 0, y = 0, z = 0})
 
                 if dist_horiz > 0.22 then
                     local step = math.min(dist_horiz, CONFIG.DRAG_PULL_SPEED * CONFIG.TIMER_INTERVAL)
-                    local nx   = ipos.x + (dx / dist_horiz) * step
-                    local nz   = ipos.z + (dz / dist_horiz) * step
-                    local ny   = ipos.y + (hold_y - ipos.y) * 0.45
-                    obj:set_pos({x = nx, y = ny, z = nz})
+                    obj:set_pos({x = ipos.x + (dx / dist_horiz) * step, y = ipos.y + (hold_y - ipos.y) * 0.45, z = ipos.z + (dz / dist_horiz) * step})
                 else
-                    obj:set_pos({
-                        x = seam_pos.x,
-                        y = hold_y,
-                        z = seam_pos.z,
-                    })
+                    obj:set_pos({x = seam_pos.x, y = hold_y, z = seam_pos.z})
                 end
 
                 if rec then
-                    intake_items[#intake_items + 1] = {
-                        obj  = obj,
-                        ent  = ent,
-                        st   = st,
-                        rec  = rec,
-                        dist = dist_horiz,
-                    }
-
+                    intake_items[#intake_items + 1] = {obj = obj, ent = ent, st = st, rec = rec, dist = dist_horiz}
                     local cur_prog  = ent._kinetica_crush_prog or 0
                     local best_prog = target_ent and (target_ent._kinetica_crush_prog or 0) or -1
-                    if not target_obj or cur_prog > best_prog or
-                       (cur_prog == best_prog and dist_horiz < (target_ent._last_dist or 99)) then
-                        target_obj            = obj
-                        target_ent            = ent
+                    if not target_obj or cur_prog > best_prog or (cur_prog == best_prog and dist_horiz < (target_ent._last_dist or 99)) then
+                        target_obj, target_ent, target_stack, target_recipe = obj, ent, st, rec
                         target_ent._last_dist = dist_horiz
-                        target_stack          = st
-                        target_recipe         = rec
                     end
                 elseif dist_horiz <= 0.25 then
-                    -- Non-crushable item reached the seam: pass it cleanly through the wheels
                     ent._kinetica_vacuumed = false
                     obj:set_acceleration({x = 0, y = -9.81, z = 0})
-                    local leftover = st
-                    local out_pos  = vector.round({x = seam_pos.x + feed_dir.x, y = seam_pos.y + feed_dir.y, z = seam_pos.z + feed_dir.z})
-                    leftover = try_insert_into_container_or_depot(out_pos, leftover)
+                    local out_pos = vector.round({x = seam_pos.x + feed_dir.x, y = seam_pos.y + feed_dir.y, z = seam_pos.z + feed_dir.z})
+                    local leftover = try_insert_into_container_or_depot(out_pos, st)
                     if leftover:is_empty() then
                         obj:remove()
                     else
@@ -1179,7 +945,6 @@ local function process_pair_crushing(master_pos, meta, axis, pair)
         local tname = target_stack:get_name()
         local cur_c = target_stack:get_count()
         local max_c = math.min(CONFIG.MAX_BATCH_SIZE, target_stack:get_stack_max())
-
         if cur_c < max_c and #intake_items > 1 then
             local changed = false
             for _, entry in ipairs(intake_items) do
@@ -1187,21 +952,14 @@ local function process_pair_crushing(master_pos, meta, axis, pair)
                     local room = max_c - cur_c
                     if room <= 0 then break end
                     local other_c = entry.st:get_count()
-                    local take    = math.min(room, other_c)
-                    cur_c         = cur_c + take
-                    changed       = true
-                    if take >= other_c then
-                        entry.obj:remove()
-                    else
-                        entry.st:set_count(other_c - take)
-                        entry.ent:set_item(entry.st:to_string())
-                    end
+                    local take = math.min(room, other_c)
+                    cur_c = cur_c + take
+                    changed = true
+                    if take >= other_c then entry.obj:remove()
+                    else entry.st:set_count(other_c - take); entry.ent:set_item(entry.st:to_string()) end
                 end
             end
-            if changed then
-                target_stack:set_count(cur_c)
-                target_ent:set_item(target_stack:to_string())
-            end
+            if changed then target_stack:set_count(cur_c); target_ent:set_item(target_stack:to_string()) end
         end
     end
 
@@ -1218,21 +976,15 @@ local function process_pair_crushing(master_pos, meta, axis, pair)
 
     local pstate = PAIR_CRUSH_STATE[pair_hash]
     if not pstate or pstate.item_name ~= item_name then
-        pstate = {
-            item_name = item_name,
-            prog      = target_ent._kinetica_crush_prog or 0,
-        }
+        pstate = {item_name = item_name, prog = target_ent._kinetica_crush_prog or 0}
         PAIR_CRUSH_STATE[pair_hash] = pstate
     end
 
     local new_prog = math.max(pstate.prog, target_ent._kinetica_crush_prog or 0) + CONFIG.TIMER_INTERVAL
     pstate.prog                    = new_prog
     target_ent._kinetica_crush_prog = new_prog
+    meta:set_int("crush_pct", math.min(100, math.floor((new_prog / total_need) * 100)))
 
-    local pct = math.min(100, math.floor((new_prog / total_need) * 100))
-    meta:set_int("crush_pct", pct)
-
-    local part_tex = resolve_item_particle_texture(item_name)
     core.add_particlespawner({
         amount     = 5,
         time       = CONFIG.TIMER_INTERVAL,
@@ -1244,16 +996,15 @@ local function process_pair_crushing(master_pos, meta, axis, pair)
         maxexptime = 0.45,
         minsize    = 1.1,
         maxsize    = 2.4,
-        texture    = part_tex,
+        texture    = resolve_item_particle_texture(item_name),
     })
 
     if new_prog >= total_need then
         local out_base  = ItemStack(resolve_valid_itemstring(target_recipe.output))
         local out_name  = out_base:get_name()
-        local out_per_1 = math.max(1, out_base:get_count())
-        local total_pri = out_per_1 * batch_count
-
+        local total_pri = math.max(1, out_base:get_count()) * batch_count
         local outputs_to_eject = {}
+
         while total_pri > 0 do
             local b = math.min(64, total_pri)
             outputs_to_eject[#outputs_to_eject + 1] = out_name .. " " .. b
@@ -1266,9 +1017,7 @@ local function process_pair_crushing(master_pos, meta, axis, pair)
             local b_per_1 = math.max(1, b_stack:get_count())
             local b_total = 0
             for _ = 1, batch_count do
-                if math.random() <= (bonus.chance or 0.25) then
-                    b_total = b_total + b_per_1
-                end
+                if math.random() <= (bonus.chance or 0.25) then b_total = b_total + b_per_1 end
             end
             while b_total > 0 do
                 local b = math.min(64, b_total)
@@ -1280,14 +1029,11 @@ local function process_pair_crushing(master_pos, meta, axis, pair)
         local total_xp = 0
         if target_recipe.xp and target_recipe.xp > 0 then
             for _ = 1, batch_count do
-                if math.random() <= CONFIG.XP_ORB_CHANCE_PER_ITEM then
-                    total_xp = total_xp + target_recipe.xp
-                end
+                if math.random() <= CONFIG.XP_ORB_CHANCE_PER_ITEM then total_xp = total_xp + target_recipe.xp end
             end
         end
 
         PAIR_CRUSH_STATE[pair_hash] = nil
-
         if total_count > batch_count then
             target_stack:set_count(total_count - batch_count)
             target_ent:set_item(target_stack:to_string())
@@ -1295,7 +1041,6 @@ local function process_pair_crushing(master_pos, meta, axis, pair)
         else
             target_obj:remove()
         end
-
         meta:set_string("crushing_item", "")
         meta:set_int("crush_pct", 0)
         eject_crushed_outputs(master_pos, partner_pos, seam_pos, feed_dir, outputs_to_eject, total_xp)
@@ -1306,6 +1051,7 @@ local function wheel_timer(pos, elapsed)
     local node = core.get_node(pos)
     if not kinetica.is_crushing_wheel(node.name) then
         remove_wheel_entity(pos)
+        stop_wheel_sound(pos)
         return false
     end
 
@@ -1319,51 +1065,28 @@ local function wheel_timer(pos, elapsed)
     end
 
     local my_pow, my_rpm, my_sup, my_ava, my_spin = read_wheel_direct_power(pos, axis, meta)
-    local pair       = find_paired_wheel(pos, axis, my_pow, my_rpm, my_sup, my_ava, my_spin)
-    local eff_pow    = pair and pair.eff_pow or my_pow
-    local eff_rpm    = pair and pair.eff_rpm or (my_pow and my_rpm or 0)
-    local vis_spin   = pair and pair.inward_vis_spin or (my_spin ~= 0 and my_spin or CONFIG.SOLO_SPIN_DIR)
-    local pair_dist  = pair and pair.dist or 2
-    local scale_mult = (pair_dist == 1) and CONFIG.WHEEL_SCALE_ADJACENT or CONFIG.WHEEL_SCALE_BELT_GAP
-
+    local pair      = find_paired_wheel(pos, axis, my_pow, my_rpm, my_sup, my_ava, my_spin)
+    local eff_pow   = pair and pair.eff_pow or my_pow
+    local eff_rpm   = pair and pair.eff_rpm or (my_pow and my_rpm or 0)
+    local vis_spin  = pair and pair.inward_vis_spin or (my_spin ~= 0 and my_spin or CONFIG.SOLO_SPIN_DIR)
     local is_active = eff_pow and (eff_rpm >= CONFIG.MIN_RPM)
-    local demand_ku = is_active and calc_wheel_demand_ku(eff_rpm) or 0
-    meta:set_int("machine_demand_ku", demand_ku)
 
-    if CONFIG.ENABLE_WHEEL_SOUND then
-        if is_active then
-            local sound_timer = meta:get_float("wheel_sound_timer") + CONFIG.TIMER_INTERVAL
-            if sound_timer >= CONFIG.SOUND_WHEEL_INTERVAL_SEC then
-                core.sound_play(CONFIG.SOUND_WHEEL_CUSTOM, {
-                    pos               = pos,
-                    max_hear_distance = CONFIG.SOUND_WHEEL_MAX_DISTANCE,
-                    gain              = CONFIG.SOUND_WHEEL_GAIN,
-                }, true)
-                sound_timer = 0
-            end
-            meta:set_float("wheel_sound_timer", sound_timer)
-        else
-            meta:set_float("wheel_sound_timer", CONFIG.SOUND_WHEEL_INTERVAL_SEC)
-        end
-    end
+    meta:set_int("machine_demand_ku", is_active and calc_wheel_demand_ku(eff_rpm) or 0)
+
+    -- Instant-sync looping sound (play on master wheel if paired so volume never doubles!)
+    local play_sound = is_active and ((not pair) or pair.is_master)
+    sync_wheel_sound(pos, play_sound, eff_rpm)
 
     local speed_rad = 0
     if is_active then
         speed_rad = calc_spin_rad_per_sec(eff_rpm) * vis_spin
-        if CONFIG.INVERT_VISUAL_SPIN then
-            speed_rad = -speed_rad
-        end
+        if CONFIG.INVERT_VISUAL_SPIN then speed_rad = -speed_rad end
     end
 
-    sync_crushing_wheel_entity(pos, axis, speed_rad, scale_mult)
+    sync_crushing_wheel_entity(pos, axis, speed_rad)
 
-    if is_active then
-        if pair and pair.pair_ready and pair.is_master then
-            process_pair_crushing(pos, meta, axis, pair)
-        else
-            meta:set_string("crushing_item", "")
-            meta:set_int("crush_pct", 0)
-        end
+    if is_active and pair and pair.pair_ready and pair.is_master then
+        process_pair_crushing(pos, meta, axis, pair)
     else
         meta:set_string("crushing_item", "")
         meta:set_int("crush_pct", 0)
@@ -1376,19 +1099,17 @@ end
 local function determine_wheel_param2(pos, placer, pointed_thing)
     if pointed_thing and pointed_thing.under then
         local unode = core.get_node(pointed_thing.under)
-        local uname = unode.name
-        if kinetica.is_crushing_wheel(uname) then
+        if kinetica.is_crushing_wheel(unode.name) then
             return normalize_wheel_param2(kinetica.get_crushing_wheel_axis(unode.param2))
-        elseif kinetica.is_shaft and kinetica.is_shaft(uname) and kinetica.abs_axis then
+        elseif kinetica.is_shaft and kinetica.is_shaft(unode.name) and kinetica.abs_axis then
             return normalize_wheel_param2(kinetica.abs_axis(unode.param2))
         end
     end
 
     local check_offsets = {
-        {x =  1, y = 0, z =  0}, {x = -1, y = 0, z =  0},
-        {x =  0, y = 0, z =  1}, {x =  0, y = 0, z = -1},
-        {x =  2, y = 0, z =  0}, {x = -2, y = 0, z =  0},
-        {x =  0, y = 0, z =  2}, {x =  0, y = 0, z = -2},
+        {x = 2, y = 0, z = 0}, {x = -2, y = 0, z = 0},
+        {x = 0, y = 0, z = 2}, {x = 0, y = 0, z = -2},
+        {x = 0, y = 2, z = 0}, {x = 0, y = -2, z = 0},
     }
     for _, off in ipairs(check_offsets) do
         local nnode = core.get_node({x = pos.x + off.x, y = pos.y + off.y, z = pos.z + off.z})
@@ -1399,43 +1120,32 @@ local function determine_wheel_param2(pos, placer, pointed_thing)
 
     if placer and placer:is_player() then
         local look = placer:get_look_dir()
-        if look and math.abs(look.y) > 0.72 then
-            return 4
-        elseif look and math.abs(look.x) > math.abs(look.z) then
-            return 1
-        end
+        if look and math.abs(look.y) > 0.72 then return 4
+        elseif look and math.abs(look.x) > math.abs(look.z) then return 1 end
     end
-
     return 0
 end
 
 local function on_wheel_rightclick(pos, node, clicker, itemstack, pointed_thing)
-    if not clicker or not clicker:is_player() or not itemstack or itemstack:is_empty() then
-        return itemstack
-    end
+    if not clicker or not clicker:is_player() or not itemstack or itemstack:is_empty() then return itemstack end
     local iname = itemstack:get_name()
-    if is_valid_middle_space(iname) or kinetica.is_crushing_wheel(iname) or
-       (kinetica.is_shaft and kinetica.is_shaft(iname)) then
+    if is_valid_middle_space(iname) or kinetica.is_crushing_wheel(iname) or (kinetica.is_shaft and kinetica.is_shaft(iname)) then
         return core.item_place_node(itemstack, clicker, pointed_thing)
     end
-
     if get_crushing_recipe_for_item(iname, itemstack) then
         local take_cnt = math.min(itemstack:get_count(), CONFIG.MAX_BATCH_SIZE)
         local drop_st  = ItemStack(itemstack:to_string())
         drop_st:set_count(take_cnt)
         itemstack:take_item(take_cnt)
-
         local meta = core.get_meta(pos)
         local axis = kinetica.get_crushing_wheel_axis(node.param2)
         local my_pow, my_rpm, my_sup, my_ava, my_spin = read_wheel_direct_power(pos, axis, meta)
         local pair = find_paired_wheel(pos, axis, my_pow, my_rpm, my_sup, my_ava, my_spin)
         local spawn_pos = pair and {x = pair.seam_pos.x, y = pair.seam_pos.y + 0.25, z = pair.seam_pos.z}
-                               or  {x = pos.x,           y = pos.y + 0.65,           z = pos.z}
-
+                               or  {x = pos.x, y = pos.y + 0.65, z = pos.z}
         core.add_item(spawn_pos, drop_st)
         return itemstack
     end
-
     return itemstack
 end
 
@@ -1444,15 +1154,13 @@ local function wake_nearby_wheels(pos)
     if in_wake_nearby then return end
     in_wake_nearby = true
     for dx = -2, 2 do
-        for dy = -1, 1 do
+        for dy = -2, 2 do
             for dz = -2, 2 do
                 if dx ~= 0 or dy ~= 0 or dz ~= 0 then
                     local npos = {x = pos.x + dx, y = pos.y + dy, z = pos.z + dz}
                     if kinetica.is_crushing_wheel(core.get_node(npos).name) then
                         local t = core.get_node_timer(npos)
-                        if not t:is_started() then
-                            t:start(CONFIG.TIMER_INTERVAL)
-                        end
+                        if not t:is_started() then t:start(CONFIG.TIMER_INTERVAL) end
                     end
                 end
             end
@@ -1461,38 +1169,29 @@ local function wake_nearby_wheels(pos)
     in_wake_nearby = false
 end
 
+local HUB_COLLISION_BOX   = {type = "fixed", fixed = {{-5/16, -5/16, -5/16, 5/16, 5/16, 5/16}}}
+local WHEEL_SELECTION_BOX = {type = "fixed", fixed = {{-8/16, -8/16, -8/16, 8/16, 8/16, 8/16}}}
+
 core.register_node(IDLE_NAME, {
     description = "Mechanical Crushing Wheel\n" ..
-                  "Place 2 wheels side-by-side (or straddling a Belt) and spin them in OPPOSITE directions to crush up to 64 items at once.\n" ..
-                  "• Crushes Ores, Raw Ores & Storage Blocks into bonus yields + Experience Orbs!\n" ..
-                  "• Intake & Output direction automatically matches the rotation direction of the wheels!",
-    drawtype              = "nodebox",
+                  "Place 2 wheels with a 1-block gap between them (empty or Belt) and spin them in OPPOSITE directions.\n" ..
+                  "• Crushes Ores, Raw Ores & Rocks into bonus yields + Experience Orbs!",
+    drawtype              = "mesh",
+    mesh                  = CONFIG.MESH_Z,
+    visual_scale          = 0.50,
     paramtype             = "light",
     paramtype2            = "facedir",
     sunlight_propagates   = true,
-    tiles = {
-        STONE_TEX,
-        STONE_TEX,
-        HUB_AXLE_TEX,
-        HUB_AXLE_TEX,
-        GROOVE_TEX,
-        GROOVE_TEX,
-    },
-    node_box = {
-        type  = "fixed",
-        fixed = WHEEL_BOXES_UPRIGHT,
-    },
+    tiles                 = {WHEEL_TEX},
     selection_box         = WHEEL_SELECTION_BOX,
     collision_box         = HUB_COLLISION_BOX,
     groups                = {pickaxey = 2, kinetic_receiver = 1, kinetica_crushing_wheel = 1},
     _mcl_hardness         = 3.5,
     _mcl_blast_resistance = 4.0,
-    sounds                = mcl_sounds.node_sound_stone_defaults(),
+    sounds                = mcl_sounds and mcl_sounds.node_sound_stone_defaults and mcl_sounds.node_sound_stone_defaults() or nil,
 
     on_place = function(itemstack, placer, pointed_thing)
-        if not pointed_thing or pointed_thing.type ~= "node" then
-            return itemstack
-        end
+        if not pointed_thing or pointed_thing.type ~= "node" then return itemstack end
         local p2 = determine_wheel_param2(pointed_thing.above, placer, pointed_thing)
         return core.item_place(itemstack, placer, pointed_thing, p2)
     end,
@@ -1506,29 +1205,23 @@ core.register_node(IDLE_NAME, {
         local axis = kinetica.get_crushing_wheel_axis(node.param2)
         local p2   = normalize_wheel_param2(axis)
         core.swap_node(pos, {name = ACTIVE_NAME, param2 = p2})
-        sync_crushing_wheel_entity(pos, axis, 0, CONFIG.WHEEL_SCALE_BELT_GAP)
+        sync_crushing_wheel_entity(pos, axis, 0)
         core.get_node_timer(pos):start(CONFIG.TIMER_INTERVAL)
         wake_nearby_wheels(pos)
-        if kinetica.api and kinetica.api.network.schedule_update then
-            kinetica.api.network.schedule_update(pos)
-        elseif kinetica.schedule_network_update then
-            kinetica.schedule_network_update(pos)
-        end
+        if kinetica.api and kinetica.api.network.schedule_update then kinetica.api.network.schedule_update(pos) end
     end,
 
     on_destruct = function(pos)
         remove_wheel_entity(pos)
+        stop_wheel_sound(pos)
         PAIR_CRUSH_STATE[core.hash_node_position(pos)] = nil
     end,
 
     after_dig_node = function(pos)
         remove_wheel_entity(pos)
+        stop_wheel_sound(pos)
         wake_nearby_wheels(pos)
-        if kinetica.api and kinetica.api.network.schedule_update then
-            kinetica.api.network.schedule_update(pos)
-        elseif kinetica.schedule_network_update then
-            kinetica.schedule_network_update(pos)
-        end
+        if kinetica.api and kinetica.api.network.schedule_update then kinetica.api.network.schedule_update(pos) end
     end,
 
     on_rightclick = on_wheel_rightclick,
@@ -1538,6 +1231,7 @@ core.register_node(IDLE_NAME, {
 core.register_node(ACTIVE_NAME, {
     description           = "Mechanical Crushing Wheel",
     drawtype              = "airlike",
+    tiles                 = {WHEEL_TEX .. "^[opacity:0"},
     paramtype             = "light",
     paramtype2            = "facedir",
     sunlight_propagates   = true,
@@ -1548,28 +1242,25 @@ core.register_node(ACTIVE_NAME, {
     groups                = {pickaxey = 2, kinetic_receiver = 1, kinetica_crushing_wheel = 1, not_in_creative_inventory = 1},
     _mcl_hardness         = 3.5,
     _mcl_blast_resistance = 4.0,
-    sounds                = mcl_sounds.node_sound_stone_defaults(),
+    sounds                = mcl_sounds and mcl_sounds.node_sound_stone_defaults and mcl_sounds.node_sound_stone_defaults() or nil,
 
     on_destruct = function(pos)
         remove_wheel_entity(pos)
+        stop_wheel_sound(pos)
         PAIR_CRUSH_STATE[core.hash_node_position(pos)] = nil
     end,
 
     after_dig_node = function(pos)
         remove_wheel_entity(pos)
+        stop_wheel_sound(pos)
         wake_nearby_wheels(pos)
-        if kinetica.api and kinetica.api.network.schedule_update then
-            kinetica.api.network.schedule_update(pos)
-        elseif kinetica.schedule_network_update then
-            kinetica.schedule_network_update(pos)
-        end
+        if kinetica.api and kinetica.api.network.schedule_update then kinetica.api.network.schedule_update(pos) end
     end,
 
     on_rightclick = on_wheel_rightclick,
     on_timer      = wheel_timer,
 })
 
-core.register_alias("kinetica:crushing_wheel_mesh", MESH_UPRIGHT_NAME)
 for _, tier in ipairs({"crawl", "slow", "medium", "fast", "hyper"}) do
     core.register_alias(IDLE_NAME .. "_active_cw_"  .. tier,           ACTIVE_NAME)
     core.register_alias(IDLE_NAME .. "_active_ccw_" .. tier,           ACTIVE_NAME)
@@ -1584,16 +1275,13 @@ if kinetica.register_kinetic_machine then
         min_rpm         = CONFIG.MIN_RPM,
         has_axle_port   = function(node, d)
             local axis = kinetica.get_crushing_wheel_axis(node.param2)
-            return (math.abs(d.x) == axis.x) and
-                   (math.abs(d.y) == axis.y) and
-                   (math.abs(d.z) == axis.z)
+            return (math.abs(d.x) == axis.x) and (math.abs(d.y) == axis.y) and (math.abs(d.z) == axis.z)
         end,
-        get_demand_ku   = function(rpm, pos, node)
-            return calc_wheel_demand_ku(rpm)
-        end,
-        set_idle        = function(pos, node, reason_text)
+        get_demand_ku   = function(rpm) return calc_wheel_demand_ku(rpm) end,
+        set_idle        = function(pos, node)
             local axis = kinetica.get_crushing_wheel_axis(node.param2)
-            sync_crushing_wheel_entity(pos, axis, 0, CONFIG.WHEEL_SCALE_BELT_GAP)
+            sync_crushing_wheel_entity(pos, axis, 0)
+            stop_wheel_sound(pos)
             local meta = core.get_meta(pos)
             meta:set_float("rpm", 0)
             meta:set_int("network_supply_ku", 0)
@@ -1612,9 +1300,7 @@ if kinetica.register_kinetic_machine then
                 meta:set_int("lit_until", math.floor(core.get_gametime()) + 5)
             end
             local timer = core.get_node_timer(pos)
-            if not timer:is_started() then
-                timer:start(CONFIG.TIMER_INTERVAL)
-            end
+            if not timer:is_started() then timer:start(CONFIG.TIMER_INTERVAL) end
         end,
     }
     kinetica.register_kinetic_machine(IDLE_NAME, machine_def)
@@ -1622,17 +1308,15 @@ if kinetica.register_kinetic_machine then
 end
 
 core.register_lbm({
-    label             = "Wake kinetica Crushing Wheels & sync 3D rotor on chunk load",
+    label             = "Wake kinetica Crushing Wheels & sync 3D OBJ rotor on chunk load",
     name              = "kinetica:wake_crushing_wheels_lbm",
     nodenames         = {"group:kinetica_crushing_wheel"},
     run_at_every_load = true,
     action = function(pos, node)
         local axis = kinetica.get_crushing_wheel_axis(node.param2)
-        sync_crushing_wheel_entity(pos, axis, 0, CONFIG.WHEEL_SCALE_BELT_GAP)
+        sync_crushing_wheel_entity(pos, axis, 0)
         local timer = core.get_node_timer(pos)
-        if not timer:is_started() then
-            timer:start(CONFIG.TIMER_INTERVAL)
-        end
+        if not timer:is_started() then timer:start(CONFIG.TIMER_INTERVAL) end
     end,
 })
 

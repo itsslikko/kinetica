@@ -654,6 +654,10 @@ local function execute_deployer_cycle(pos, node)
 
     -- 4. Empty Hand Block Interaction
     if CONFIG.ALLOW_NODE_INTERACTION and target_node.name ~= "air" and hand_stack:is_empty() then
+        if kinetica.is_hand_crank and kinetica.is_hand_crank(target_node.name) then
+            sync_held_item_entity(pos, node)
+            return "Blocked"
+        end
         if target_def and type(target_def.on_rightclick) == "function" then
             local mock, _, drops = create_mock_player(pos, front, owner, hand_stack)
             local ok = pcall(target_def.on_rightclick, target_pos, target_node, mock, hand_stack, pointed)

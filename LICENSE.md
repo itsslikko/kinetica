@@ -26,34 +26,16 @@ SOFTWARE.
 ## Media: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
 
 ### 3D Models (`models/`)
-* `kinetica_water_wheel_big.obj`: Original 3D model created by **Slikko**, licensed under **CC BY-SA 4.0**.
+* All `.obj` models in `models/` (Shafts, Cogwheels, Crushing Wheels, Water Wheel, Steam Engine, Fluid Pump, Mechanical Arm, Mechanical Saw, Mechanical Drill, Encased Fan, Blaze Burner, Belts, Escalators, Funnels, Tunnels, Chutes, Analog Lever, Redstone Links, Latches, and Pulse Relay) are original 3D assets created for **Kinetica** by **Slikko**, licensed under **CC BY-SA 4.0**.
 
 ### Textures (`textures/`)
-* **Original Hand-Painted Work by Slikko (CC BY-SA 4.0):**
-  * `kinetica_andisite_casing.png`, `kinetica_copper_casing.png`, `kinetica_gold_casing.png`
-  * `kinetica_belt_side.png`, `kinetica_belt_top.png`
-  * `kinetica_chain_drive_front.png`, `kinetica_chain_drive_side.png`
-  * `kinetica_Chute.png`
-  * `clutch_side.png`, `create_windmill_bearing_side.png`, `create_windmill_bearing_top.png`
-  * `kinetica_encased_fan_front.png`, `kinetica_encased_fan_back.png`
-  * `kinetica_feeder_front.png`, `kinetica_feeder_side.png`
-  * `kinetica_gear_box_gear_side.png`, `kinetica_gear_box_gear_side_on.png`, `gearshift_side.png`, `kinetica_speed_var_front_off.png`, `kinetica_speed_var_front_on.png`, `kinetica_speed_var_side.png`
-  * `kinetica_glass.png`
-  * `kinetica_guide_book.png`
-  * `kinetica_pump_front_off.png`, `kinetica_pump_front_on.png`, `kinetica_pump_side.png`, `kinetica_pump_top.png`
-  * `kinetica_shaft_connecting_overlay.png`, `kinetica_shaft_side_off.png`, `kinetica_shaft_side_on.png`, `kinetica_shaft_side_side.png`
-  * `kinetica_steam_turbo_front_off.png`, `kinetica_steam_turbo_front_on.png`, `kinetica_turbo_back.png`, `kinetica_turbo_side.png`
-  * `kinetica_super_glue.png`, `kinetica_super_glue_box.png`
-  * `kinetica_vault.png`
-  * `kinetica_waterwheel_panel.png`
-  * `portabal_transfer_nozel.png`, `portabal_fluid_transfer_nozel.png`
-
-* **Derivative / Adapted Work from Mineclonia & VoxeLibre (CC BY-SA 4.0):**
-  The following textures in `textures/` are copied or modified from **Mineclonia** (`https://codeberg.org/mineclonia/mineclonia`) and **VoxeLibre** (`https://git.minetest.land/VoxeLibre/VoxeLibre`), originally based on the **Pixel Perfection** texture pack by **XSSheep** and Mineclonia/VoxeLibre contributors, and inherit the **CC BY-SA 4.0** license:
-  * `kinetica_pipe.png`
-  * `kinetica_steam_maker_aniamtion.png`, `kinetica_steam_maker_down.png`, `kinetica_steam_maker_front_off.png`, `kinetica_steam_maker_side.png`, `kinetica_steam_maker_top.png`
-  *(Note: The Mechanical Piston, Piston Pole, Mechanical Saw, Mechanical Drill, and Deployer reference existing Mineclonia node textures directly via runtime dependencies.)*
+* **Original Artwork for Kinetica by Slikko (CC BY-SA 4.0):**
+  * Casings & Materials: `kinetica_andisite_casing.png`, `kinetica_copper_casing.png`, `kinetica_gold_casing.png`, `kinetica_brass_casing.png`, `kinetica_zinc_*`, `kinetica_sheet_*`, `kinetica_circuit_wafer.png`, `kinetica_coated_wafer.png`, `kinetica_blaze_cake*.png`
+  * Kinetic Transmission & Power: `kinetica_shaft_3d.png`, `kinetica_cogwheel.png`, `kinetica_large_cogwheel.png`, `kinetica_gear_box_gear_side.png`, `kinetica_gearbox_solid.png`, `kinetica_chain_drive_*.png`, `clutch_side.png`, `gearshift_side.png`, `kinetica_rsc_*.png`, `kinetica_seq_gearshift_*.png`, `kinetica_creative_motor_*.png`, `kinetica_waterwheel_panel.png`, `kinetica_windmill_*.png`, `kinetica_mechanical_bearing_*.png`, `kinetica_steam_engine*.png`, `kinetica_turbo_*.png`, `kinetica_steam_turbo_*.png`
+  * Logistics, Processing & Contraptions: `kinetica_belt_*.png`, `kinetica_escalator_*.png`, `kinetica_Chute.png`, `kinetica_funnel_*.png`, `kinetica_depot_*.png`, `kinetica_vault.png`, `kinetica_mechanical_arm*.png`, `kinetica_arm_box_*.png`, `kinetica_crushing_wheel.png`, `kinetica_saw_*.png`, `kinetica_drill_*.png`, `kinetica_machine_back.png`, `kinetica_piston_*.png`, `kinetica_feeder_*.png`, `create_mechanical_press_head.png`, `kinetica_mixer_*.png`, `kinetica_basin_*.png`, `kinetica_spout_*.png`, `kinetica_auto_crafter_*.png`, `kinetica_fluid_tank_*.png`, `kinetica_tank_liquid_*.png`, `kinetica_copper_pipe*.png`, `kinetica_redstone_flux_*.png`, `kinetica_super_glue*.png`, `portabal_*_nozel.png`, `kinetica_cushion_*.png`, `kinetica_glass.png`, `kinetica_guide_book.png`
+  * Redstone & Logic: `kinetica_redstone_mesh_*.png`, `kinetica_linked_controller.png`, `kinetica_analog_lever_inv.png`, `kinetica_redstone_contact_*.png`, `kinetica_threshold_switch_*.png`, `kinetica_smart_observer_*.png`, `kinetica_toggle_latch_*.png`, `kinetica_powered_latch_*.png`, `kinetica_pulse_relay_*.png`, `kinetica_rose_quartz_lamp_*.png`
+  * Steam Boiler Generator: `kinetica_steam_maker_*.png`
 
 ### Audio (`sounds/`)
 * **Original Audio by Slikko (CC BY-SA 4.0):**
-  * `driller.ogg`, `stone_crusher.ogg`, `kinetica_encased_fan.ogg`, `kinetica_steam_generator.ogg`, `saw.ogg`, `water_pump.ogg`, `Turbine_Sound.ogg`
+  * `driller.ogg`, `stone_crusher.ogg`, `kinetica_encased_fan.ogg`, `kinetica_steam_generator.ogg`, `saw.ogg`, `water_pump.ogg`, `Turbine_Sound.ogg`, `steam_engine.ogg`

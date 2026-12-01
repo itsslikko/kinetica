@@ -1,0 +1,74 @@
+# Audio settings for Kinetica machines and effects.
+[Audio]
+
+# Enable or disable all Kinetica machine sound effects.
+kinetica_sound_enabled (Enable Kinetica machine sounds) bool true
+
+# Master volume multiplier for all Kinetica sounds (0.0 = muted, 1.0 = default, 2.0 = loud).
+kinetica_sound_volume (Kinetica master sound volume) float 1.0 0.0 2.0
+
+# Kinetic network limits and speed caps.
+[Kinetics & Network]
+
+# Global maximum RPM cap across Shafts, Cogwheels, and Speed Controllers.
+kinetica_max_rpm (Maximum RPM cap) int 512 64 2048
+
+# Maximum straight run length of Shafts before needing a relay (Gearbox, Chain Drive, or Cogwheel).
+kinetica_max_shaft_run (Max consecutive shafts) int 32 8 128
+
+# Maximum total connected nodes solved in a single kinetic network.
+kinetica_max_network_nodes (Max nodes per kinetic network) int 512 64 2048
+
+# Maximum Big Water Wheels allowed in series on one network.
+kinetica_max_water_wheels (Max Water Wheels in series) int 10 1 32
+
+# Break and drop Cogwheels if gear ratios exceed the maximum RPM cap.
+kinetica_cogwheel_overspeed_break (Snap overspeed Cogwheels) bool true
+
+# Super Glue, Mechanical Pistons, and Rotating Contraption limits.
+[Contraptions & Super Glue]
+
+# Maximum single-axis span (width, height, or depth) for a Super Glue box.
+kinetica_glue_max_span (Super Glue max span) int 32 4 64
+
+# Maximum total block volume for a single Super Glue box.
+kinetica_glue_max_volume (Super Glue max volume) int 2048 16 16384
+
+# Total durability uses per Super Glue item in Survival mode.
+kinetica_glue_uses (Super Glue durability uses) int 250 25 2000
+
+# Maximum blocks that can be assembled onto a Mechanical or Windmill Bearing contraption.
+kinetica_max_contraption_blocks (Max contraption blocks) int 2048 64 8192
+
+# Maximum Piston Extension Poles supported behind a Mechanical Piston.
+kinetica_max_piston_poles (Max Piston Extension Poles) int 16 4 64
+
+# Storage, Schematicannon, and Redstone limits.
+[Logistics & Redstone]
+
+# Inventory slots per individual Item Vault block.
+kinetica_vault_slots_per_block (Item Vault slots per block) int 20 8 64
+
+# Maximum Item Vault blocks merged into a single multi-block storage pool.
+kinetica_max_connected_vaults (Max connected Item Vaults) int 36 1 128
+
+# Maximum X/Y/Z span captured by the Schematic & Quill.
+kinetica_schematicannon_max_span (Schematic max span) int 48 8 128
+
+# Maximum distance (in blocks) from a Schematicannon to its build anchor.
+kinetica_schematicannon_max_range (Schematicannon max range) int 64 16 192
+
+# Maximum wireless transmission range for Redstone Links.
+kinetica_redstone_link_max_range (Redstone Link max range) int 128 16 512
+
+# Client/server visual throttling and HUD options.
+[Rendering & Performance]
+
+# Distance (in blocks) within which 3D spinning rotors and water wheels animate (sleep beyond this range).
+kinetica_rotor_render_distance (3D rotor active render distance) float 32.0 8.0 96.0
+
+# Update interval in seconds for 3D rotor entities (0.05 = 20 Hz smooth, 0.10 = 10 Hz low-CPU).
+kinetica_rotor_step_interval (3D rotor update interval) float 0.05 0.02 0.25
+
+# Hide default block hover infotext unless wearing Engineer's Glasses.
+kinetica_hide_infotext_without_glasses (Hide hover infotext without Glasses) bool false

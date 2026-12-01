@@ -8,8 +8,8 @@ local modpath = core.get_modpath(modname) or ""
 -- CUSTOMIZATION & CONFIGURATION HEADER
 -- =========================================================
 local CONFIG = {
-    SLOTS_PER_VAULT_BLOCK         = 20,    -- 20 stacks (1,280 items) per individual Vault block
-    MAX_CONNECTED_VAULTS          = 36,    -- Max Vault blocks that merge into a single multi-block pool
+    SLOTS_PER_VAULT_BLOCK         = (kinetica.api and kinetica.api.settings and kinetica.api.settings.get_int("kinetica_vault_slots_per_block", 20, 8, 64)) or 20,
+    MAX_CONNECTED_VAULTS          = (kinetica.api and kinetica.api.settings and kinetica.api.settings.get_int("kinetica_max_connected_vaults", 36, 1, 128)) or 36,
     BALANCE_INTERVAL              = 0.20,  -- Fast 0.20s tick so extractors never starve
     MAX_GLASSES_ITEM_ROWS         = 8,     -- How many sorted item rows to show in Engineer's Glasses
     DROP_CONTENTS_ON_DIG          = true,  -- Drop stored items if a Vault block is broken

@@ -1,6 +1,22 @@
 kinetica = kinetica or {}
 
+local modname = core.get_current_modname() or "kinetica"
+local modpath = core.get_modpath(modname) or ""
+
 local CONFIG = {
+    -- 3D Rotating Side Shaft Entity (replaces flat 2D shaft overlay)
+    USE_3D_SHAFT_ROTOR            = true,
+    ROTOR_STEP_INTERVAL           = 0.05,
+    ROTOR_CHECK_INTERVAL          = 2.0,
+    ROTOR_RENDER_DIST             = 30.0,
+    INVERT_SHAFT_SPIN             = false,
+    SHAFT_MESH_X                  = "kinetica_shaft_x.obj",
+    SHAFT_MESH_Y                  = "kinetica_shaft_y.obj",
+    SHAFT_MESH_Z                  = "kinetica_shaft_z.obj",
+    TEX_SHAFT_3D                  = "kinetica_shaft_3d.png",
+    TEX_SHAFT_FALLBACK            = "kinetica_shaft_side_off.png",
+    TEX_SIDE_SOCKET               = "kinetica_piston_side.png",
+
     FRONT_FACES_PLAYER            = true,
     MIN_RPM                       = 8,
     BASE_KU_PER_RPM               = 2,
@@ -71,7 +87,21 @@ end
 local WOOD_TEX  = resolve_clean_tile({"mcl_core:wood", "mcl_trees:wood_oak", "default:wood"}, "default_wood.png")
 local SLIME_TEX = resolve_clean_tile({"mcl_slimeblock:slime_block", "mcl_core:slimeblock"}, "mcl_core_slime.png")
 
-local SIDE_PORT_IDLE       = "[combine:16x16:0,0=" .. CONFIG.TEX_SOLID_FACE .. ":0,0=" .. CONFIG.TEX_SHAFT_OVERLAY
+local function file_exists(rel)
+    if not rel or rel == "" then return false end
+    local ok, f = pcall(io.open, modpath .. "/" .. rel, "r")
+    if ok and f then f:close(); return true end
+    return false
+end
+
+local TEX_SIDE_SOCKET = file_exists("textures/" .. CONFIG.TEX_SIDE_SOCKET)
+    and CONFIG.TEX_SIDE_SOCKET or CONFIG.TEX_SOLID_FACE
+local TEX_SHAFT_3D = file_exists("textures/" .. CONFIG.TEX_SHAFT_3D)
+    and CONFIG.TEX_SHAFT_3D or CONFIG.TEX_SHAFT_FALLBACK
+local ROTOR_ENT_NAME = "kinetica:piston_shaft_rotor"
+local RENDER_DIST_SQ = CONFIG.ROTOR_RENDER_DIST * CONFIG.ROTOR_RENDER_DIST
+
+local SIDE_PORT_IDLE       = TEX_SIDE_SOCKET
 local BACK_POLE_SOCKET_TEX = "[combine:16x16:0,0=" .. CONFIG.TEX_SOLID_FACE .. ":4,4=" .. WOOD_TEX .. "\\^[sheet\\:2x2\\:0,0"
 local HEAD_FRONT_STD       = "[combine:16x16:0,0=" .. CONFIG.TEX_SOLID_FACE .. ":1,1=" .. WOOD_TEX .. "\\^[resize\\:14x14"
 local HEAD_FRONT_STK       = "[combine:16x16:0,0=" .. WOOD_TEX .. ":4,4=" .. SLIME_TEX .. "\\^[sheet\\:2x2\\:0,0"
@@ -80,6 +110,9 @@ local POLE_SIDE_TEX = "[combine:16x16:0,0=" .. WOOD_TEX .. ":0,0=" .. CONFIG.TEX
 local POLE_END_TEX = BACK_POLE_SOCKET_TEX
 
 local function make_piston_side_anim(reverse, anim_length)
+    if CONFIG.USE_3D_SHAFT_ROTOR then
+        return TEX_SIDE_SOCKET
+    end
     local casing, shaft = CONFIG.TEX_SOLID_FACE, CONFIG.TEX_SHAFT_OVERLAY
     local casing_strip = "[combine:16x64:0,0=" .. casing .. ":0,16=" .. casing .. ":0,32=" .. casing .. ":0,48=" .. casing
     local shaft_strip = shaft
@@ -142,6 +175,189 @@ function kinetica.piston_has_axle_port(node, d)
     local push_dir = get_push_dir(node.param2)
     return (d.x * push_dir.x + d.y * push_dir.y + d.z * push_dir.z) == 0
 end
+
+-- ============================================================================
+-- 3D ROTATING 4-SIDE SHAFT ENTITY ENGINE (ALL 4 SIDES ALWAYS HAVE SHAFTS)
+-- ============================================================================
+local piston_rotors_by_node = {} -- node_hash -> { X = obj, Y = obj, Z = obj }
+
+local function calc_piston_shaft_rad_speed(rpm)
+    if kinetica.calc_rotary_rad_per_sec then
+        return kinetica.calc_rotary_rad_per_sec(rpm)
+    end
+    if not rpm or rpm <= 0 then return 0 end
+    return math.min(22.0, math.max(1.2, (rpm / 16.0) * 1.6))
+end
+
+local function key_to_shaft_mesh(ax_key)
+    if ax_key == "Y" then return CONFIG.SHAFT_MESH_Y
+    elseif ax_key == "X" then return CONFIG.SHAFT_MESH_X
+    else return CONFIG.SHAFT_MESH_Z end
+end
+
+local function compute_piston_shaft_size(ax_key)
+    -- Slightly longer (10.25) along axle axis so shaft ends poke cleanly out of side sockets with zero z-fighting
+    if ax_key == "X" then return {x = 10.25, y = 10, z = 10}
+    elseif ax_key == "Y" then return {x = 10, y = 10.25, z = 10}
+    else return {x = 10, y = 10, z = 10.25} end
+end
+
+local function compute_piston_shaft_euler(ax_key, angle)
+    local a = CONFIG.INVERT_SHAFT_SPIN and (-angle) or angle
+    if ax_key == "Y" then return {x = 0, y = a, z = 0}
+    elseif ax_key == "X" then return {x = a, y = 0, z = 0}
+    else return {x = 0, y = 0, z = a} end
+end
+
+local function get_piston_perp_axis_keys(param2)
+    local pdir = get_push_dir(param2)
+    if pdir.y ~= 0 then
+        return "X", "Z" -- Vertical piston: horizontal X default, horizontal Z secondary
+    elseif pdir.z ~= 0 then
+        return "X", "Y" -- North/South piston: horizontal X default, vertical Y secondary
+    else
+        return "Z", "Y" -- East/West piston: horizontal Z default, vertical Y secondary
+    end
+end
+
+-- Always show shafts on all 4 perpendicular sides (leaving Front & Back strictly for piston head/poles)
+local function get_wanted_piston_shaft_axes(pos, param2)
+    local prim, sec = get_piston_perp_axis_keys(param2)
+    return {[prim] = true, [sec] = true}
+end
+
+local function any_player_near_piston(p, dist_sq)
+    for _, player in ipairs(core.get_connected_players()) do
+        local pp = player:get_pos()
+        if pp then
+            local dx, dy, dz = pp.x - p.x, pp.y - p.y, pp.z - p.z
+            if (dx * dx + dy * dy + dz * dz) <= dist_sq then return true end
+        end
+    end
+    return false
+end
+
+local function remove_piston_shaft_rotors(pos)
+    local hk = core.hash_node_position(pos)
+    local entry = piston_rotors_by_node[hk]
+    if entry then
+        piston_rotors_by_node[hk] = nil
+        for _, obj in pairs(entry) do
+            if obj and obj:get_pos() then obj:remove() end
+        end
+    end
+    for _, obj in ipairs(core.get_objects_inside_radius(pos, 0.55)) do
+        local le = obj:get_luaentity()
+        if le and le.name == ROTOR_ENT_NAME and (le._node_hk == hk or le._node_hk == nil) then
+            obj:remove()
+        end
+    end
+end
+
+local function sync_piston_shaft_rotors(pos, node, is_active, rpm, spin_dir)
+    if not CONFIG.USE_3D_SHAFT_ROTOR then return end
+    node = node or raw_get_node(pos)
+    if not is_mechanical_piston(node.name) then
+        remove_piston_shaft_rotors(pos)
+        return
+    end
+
+    local hk     = core.hash_node_position(pos)
+    local wanted = get_wanted_piston_shaft_axes(pos, node.param2)
+    local spd    = 0
+    if is_active and rpm and rpm >= CONFIG.MIN_RPM and spin_dir and spin_dir ~= 0 then
+        spd = calc_piston_shaft_rad_speed(rpm) * (spin_dir == -1 and -1 or 1)
+    end
+
+    local entry = piston_rotors_by_node[hk] or {}
+    piston_rotors_by_node[hk] = entry
+
+    -- Remove any axis shaft no longer needed
+    for ax_k, obj in pairs(entry) do
+        if not wanted[ax_k] then
+            if obj and obj:get_pos() then obj:remove() end
+            entry[ax_k] = nil
+        end
+    end
+
+    -- Spawn or update wanted axis shafts
+    for ax_k, _ in pairs(wanted) do
+        local obj = entry[ax_k]
+        local le  = obj and obj:get_luaentity() or nil
+        if le and le.name == ROTOR_ENT_NAME and obj:get_pos() then
+            le.speed = spd
+        else
+            local new_obj = core.add_entity(pos, ROTOR_ENT_NAME)
+            if new_obj then
+                local nle = new_obj:get_luaentity()
+                if nle then
+                    nle._node_pos = {x = pos.x, y = pos.y, z = pos.z}
+                    nle._node_hk  = hk
+                    nle.axis_key  = ax_k
+                    nle.angle     = 0
+                    nle.speed     = spd
+                    new_obj:set_properties({
+                        mesh        = key_to_shaft_mesh(ax_k),
+                        textures    = {TEX_SHAFT_3D},
+                        visual_size = compute_piston_shaft_size(ax_k),
+                    })
+                    new_obj:set_rotation(compute_piston_shaft_euler(ax_k, 0))
+                    entry[ax_k] = new_obj
+                end
+            end
+        end
+    end
+end
+
+core.register_entity(ROTOR_ENT_NAME, {
+    initial_properties = {
+        physical             = false,
+        collide_with_objects = false,
+        pointable            = false,
+        visual               = "mesh",
+        mesh                 = CONFIG.SHAFT_MESH_X,
+        textures             = {TEX_SHAFT_3D},
+        visual_size          = {x = 10.25, y = 10, z = 10},
+        backface_culling     = false,
+        static_save          = false,
+        shaded               = true,
+    },
+    on_activate = function(self)
+        self.object:set_armor_groups({immortal = 1})
+        self.angle      = 0
+        self.speed      = 0
+        self.axis_key   = "X"
+        self._step_acc  = 0
+        self._check_acc = 0
+        self._sleeping  = false
+    end,
+    on_step = function(self, dtime)
+        self._check_acc = (self._check_acc or 0) + dtime
+        if self._check_acc >= CONFIG.ROTOR_CHECK_INTERVAL then
+            self._check_acc = 0
+            local npos = self._node_pos
+            if not npos or not is_mechanical_piston(raw_get_node(npos).name) then
+                if self._node_hk and piston_rotors_by_node[self._node_hk] and self.axis_key then
+                    if piston_rotors_by_node[self._node_hk][self.axis_key] == self.object then
+                        piston_rotors_by_node[self._node_hk][self.axis_key] = nil
+                    end
+                end
+                self.object:remove()
+                return
+            end
+            self._sleeping = not any_player_near_piston(npos, RENDER_DIST_SQ)
+        end
+
+        if self._sleeping or not self.speed or self.speed == 0 then return end
+        self._step_acc = (self._step_acc or 0) + dtime
+        if self._step_acc < CONFIG.ROTOR_STEP_INTERVAL then return end
+        local dt = self._step_acc
+        self._step_acc = 0
+
+        self.angle = (self.angle + self.speed * dt) % (math.pi * 2)
+        self.object:set_rotation(compute_piston_shaft_euler(self.axis_key or "X", self.angle))
+    end,
+})
 
 local function is_same_axis(param2_a, param2_b)
     local da, db = get_push_dir(param2_a), get_push_dir(param2_b)
@@ -770,6 +986,7 @@ local function sync_piston_visual_state(pos, force_active, force_rpm, force_spin
         raw_swap_node(pos, {name = target_name, param2 = node.param2})
         node.name = target_name
     end
+    sync_piston_shaft_rotors(pos, node, is_active, rpm, spin_dir)
     meta:set_string("glasses_info", format_piston_glasses_info(pos, node))
 end
 
@@ -820,6 +1037,7 @@ set_piston_idle = function(pos, node, reason_text)
         node.name = target_idle
     end
 
+    sync_piston_shaft_rotors(pos, node, false, 0, 0)
     idle_attached_contraption_machines(pos, node)
 
     if CONFIG.HIDE_INFOTEXT_WITHOUT_GLASSES then
@@ -878,7 +1096,7 @@ local function shift_entities_with_contraption(positions_list, move_dir)
                 local le = obj:get_luaentity()
                 local is_static_vis = le and (
                     le.name == "kinetica:super_glue_box" or le.name == "kinetica:super_glue_preview" or
-                    le.name == "kinetica:mechanical_drill_bit" or le.name == "kinetica:crushing_wheel_rotor" or le.name == "kinetica:water_wheel_big_mesh"
+                    le.name == "kinetica:mechanical_drill_bit" or le.name == "kinetica:crushing_wheel_rotor" or le.name == "kinetica:water_wheel_big_mesh" or le.name == "kinetica:mechanical_saw_blade_3d" or le.name == "kinetica:mechanical_saw_shaft_3d" or le.name == "kinetica:mechanical_drill_shaft_3d" or le.name == ROTOR_ENT_NAME
                 )
                 if obj:is_player() or (le and not is_static_vis) then
                     local opos = obj:get_pos()
@@ -933,6 +1151,12 @@ local function move_contraption_cluster(cluster, move_dir)
     local dest_set = {}
     for _, snap in ipairs(snapshots) do dest_set[core.hash_node_position(snap.new_pos)] = true end
 
+    if kinetica.api and kinetica.api.sound and kinetica.api.sound.stop_all_at then
+        for _, snap in ipairs(snapshots) do
+            kinetica.api.sound.stop_all_at(snap.old_pos)
+        end
+    end
+
     for _, snap in ipairs(snapshots) do
         local old_hk = core.hash_node_position(snap.old_pos)
         if not dest_set[old_hk] then core.remove_node(snap.old_pos) end
@@ -942,11 +1166,29 @@ local function move_contraption_cluster(cluster, move_dir)
         local nt = core.get_node_timer(snap.new_pos)
         if nt then
             if snap.timer_run and snap.timer_to > 0 then nt:set(snap.timer_to, snap.timer_el)
-            elseif (kinetica.is_mechanical_drill and kinetica.is_mechanical_drill(snap.node.name)) or is_mechanical_piston(snap.node.name) then nt:start(CONFIG.TICK_INTERVAL) end
+            elseif (kinetica.is_mechanical_drill and kinetica.is_mechanical_drill(snap.node.name))
+                or (kinetica.is_mechanical_saw and kinetica.is_mechanical_saw(snap.node.name))
+                or is_mechanical_piston(snap.node.name) then
+                nt:start(CONFIG.TICK_INTERVAL)
+            end
         end
     end
 
     if kinetica.shift_glue_boxes_in_volume then pcall(kinetica.shift_glue_boxes_in_volume, cluster, move_dir) end
+
+    -- Trigger stationary Redstone Contacts when a moving Contact slides face-to-face with them
+    if kinetica.is_redstone_contact and kinetica.check_contraption_contact and kinetica.get_redstone_contact_front_dir then
+        for _, snap in ipairs(snapshots) do
+            if kinetica.is_redstone_contact(snap.node.name) then
+                local fdir = kinetica.get_redstone_contact_front_dir(snap.node.param2)
+                if kinetica.check_contraption_contact(snap.new_pos, fdir) then
+                    if kinetica.trigger_redstone_contact then
+                        kinetica.trigger_redstone_contact(snap.new_pos)
+                    end
+                end
+            end
+        end
+    end
     return true
 end
 
@@ -995,7 +1237,8 @@ local function power_and_check_contraption_machines(piston_pos, cluster, move_di
 
                 local bmeta = core.get_meta(bpos)
                 bmeta:set_float("rpm", rpm); bmeta:set_int("spin_dir", spin_dir ~= 0 and spin_dir or 1); bmeta:set_int("rotational_power", math.max(0, avail_ku))
-                bmeta:set_int("network_supply_ku", math.max(m_demand, supply_ku)); bmeta:set_int("machine_demand_ku", m_demand); bmeta:set_int("lit_until", now + 3)
+                bmeta:set_int("network_supply_ku", math.max(m_demand, supply_ku)); bmeta:set_int("machine_demand_ku", m_demand)
+                bmeta:set_int("network_overstressed", 0); bmeta:set_int("lit_until", now + 3); bmeta:set_int("contraption_powered_until", now + 3)
                 if mdef.wake then pcall(mdef.wake, bpos, bnode, rpm, spin_dir, m_demand, math.max(0, avail_ku), math.max(m_demand, supply_ku)) end
                 if move_dir and mdef.should_pause_contraption then
                     local ok, pause, reason = pcall(mdef.should_pause_contraption, bpos, bnode, move_dir)
@@ -1034,6 +1277,29 @@ local function step_piston_extension(pos, node, meta, rpm, spin_dir, avail_ku, s
         return false
     end
     if #cluster > 0 then
+        -- Safety pre-move check: if ANY Saw/Drill in the push cluster faces a cuttable/drillable block
+        -- (even unglued or newly pushed), power it and pause BEFORE shifting a single block!
+        local now_ts = math.floor(core.get_gametime())
+        for _, cpos in ipairs(cluster) do
+            local cnode = raw_get_node(cpos)
+            local mdef  = find_registered_machine_def(cnode.name)
+            if mdef and mdef.can_ride_piston and mdef.should_pause_contraption then
+                local ok_p, pause_now, p_reason = pcall(mdef.should_pause_contraption, cpos, cnode, push_dir)
+                if ok_p and pause_now then
+                    local cmeta = core.get_meta(cpos)
+                    cmeta:set_float("rpm", rpm)
+                    cmeta:set_int("spin_dir", spin_dir ~= 0 and spin_dir or 1)
+                    cmeta:set_int("rotational_power", math.max(0, avail_ku))
+                    cmeta:set_int("network_supply_ku", math.max(32, supply_ku))
+                    cmeta:set_int("network_overstressed", 0)
+                    cmeta:set_int("lit_until", now_ts + 3)
+                    cmeta:set_int("contraption_powered_until", now_ts + 3)
+                    if mdef.wake then pcall(mdef.wake, cpos, cnode, rpm, spin_dir, 32, math.max(0, avail_ku), math.max(32, supply_ku)) end
+                    meta:set_string("piston_state", p_reason or "PAUSED FOR SAW / DRILL...")
+                    return true
+                end
+            end
+        end
         if not move_contraption_cluster(cluster, push_dir) then
             meta:set_string("piston_state", "BLOCKED (Destination Obstructed)")
             return false
@@ -1188,10 +1454,13 @@ local function piston_timer(pos, elapsed)
     local step_acc = meta:get_float("step_acc") + CONFIG.TICK_INTERVAL
     local req_step = get_step_interval_seconds(rpm)
 
-    if step_acc >= req_step then
+    if wait_for_drill then
+        meta:set_string("piston_state", wait_msg or "PAUSED FOR SAW / DRILL...")
+        step_acc = req_step
+    elseif step_acc >= req_step then
         step_acc = 0
-        if eff_dir >= 0 then step_piston_extension(pos, node, meta, rpm, spin_dir, avail_ku, supply_ku, wait_for_drill, wait_msg)
-        else step_piston_retraction(pos, node, meta, rpm, spin_dir, avail_ku, supply_ku, wait_for_drill, wait_msg) end
+        if eff_dir >= 0 then step_piston_extension(pos, node, meta, rpm, spin_dir, avail_ku, supply_ku, false, nil)
+        else step_piston_retraction(pos, node, meta, rpm, spin_dir, avail_ku, supply_ku, false, nil) end
     end
     meta:set_float("step_acc", step_acc)
 
@@ -1316,6 +1585,17 @@ local function on_piston_rightclick(pos, node, clicker, itemstack, pointed_thing
         try_append_pole_behind_piston(pos, node, clicker, itemstack)
         return itemstack
     end
+    if kinetica.is_shaft and kinetica.is_shaft(wname) and pointed_thing and pointed_thing.above then
+        local diff = {
+            x = pointed_thing.above.x - pos.x,
+            y = pointed_thing.above.y - pos.y,
+            z = pointed_thing.above.z - pos.z,
+        }
+        if kinetica.piston_has_axle_port(node, diff) then
+            local sp2 = kinetica.get_canonical_shaft_param2 and kinetica.get_canonical_shaft_param2(diff) or 0
+            return core.item_place_node(itemstack, clicker, pointed_thing, sp2)
+        end
+    end
     if core.registered_nodes[wname] then
         return core.item_place_node(itemstack, clicker, pointed_thing)
     end
@@ -1348,8 +1628,18 @@ local function register_piston_variant(node_name, base_name, desc, front_tex, si
             elseif kinetica.schedule_network_update then
                 kinetica.schedule_network_update(pos)
             end
-        end or nil,
+        end or function(pos)
+            core.after(0, function()
+                if is_mechanical_piston(raw_get_node(pos).name) then
+                    sync_piston_visual_state(pos)
+                end
+            end)
+        end,
+        on_destruct           = function(pos)
+            remove_piston_shaft_rotors(pos)
+        end,
         after_dig_node        = function(pos, oldnode)
+            remove_piston_shaft_rotors(pos)
             idle_attached_contraption_machines(pos, oldnode)
             cleanup_extended_poles_and_head(pos, oldnode)
             if kinetica.api and kinetica.api.network.schedule_update then

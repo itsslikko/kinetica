@@ -1,57 +1,42 @@
-# Kinetica: Kinetic Automation for Mineclonia
+# Kinetica: Kinetic Automation for Mineclonia & VoxeLibre
 
-**Kinetica** brings mechanical power, dynamic logistics, and emergent factory automation to Mineclonia and VoxeLibre, heavily inspired by the beloved Create mod.
+**Kinetica** brings Create-inspired mechanical power, fluid engineering, wireless & analog redstone, dynamic contraptions, and full factory automation to Mineclonia and VoxeLibre.
 
-Harness the power of water, wind, and steam to generate Rotational Power (KU), transmit it through shafts and gearboxes, and power a massive arsenal of processing machines. Say goodbye to magic blocks—in Kinetica, you build the factory.
-
-## The Progression Era
-
-**Tier 1: Basic Kinetics (Andesite & Wood)**
-*   **Andesite Alloy:** The foundational binder, crafted from Andesite and Iron Ingots.
-*   **Water Wheels & Windmill Bearings:** Generate early-game kinetic power from flowing water or wind-powered sails.
-*   **Shafts, Gearboxes, Variable Gearboxes, Gearshifts, Clutches & Chain Drives:** Transmit power around corners, vertically, and across wide factory floors. Use Variable Gearboxes to adjust speed/torque ratios, Clutches to instantly sever power networks via Redstone, and reverse rotational direction on demand with Redstone-controlled Gearshifts.
-
-**Tier 2: Heavy Industry (Iron)**
-*   **Mechanical Press:** The gateway to mid-game. Stamp raw Iron, Copper, and Gold ingots into sheets, or compact 9x nuggets into ingots automatically.
-*   **Mechanical Drill & Saw:** Automate cobblestone generators and tree farms.
-*   **Encased Fan:** Wash, blast, or haunt items directly on conveyor belts.
-*   **Crushing Wheels:** Grind ores and cobblestone into gravel and sand.
-
-**Tier 3: Fluids & Steam (Copper)**
-*   **Water Pumps & Fluid Pipes:** Move water vertically and horizontally.
-*   **Steam Generators & Turbines:** Burn fuel to boil water and generate massive amounts of high-speed Kinetic Units (KU) for late-game mega-factories.
-
-**Tier 4: Smart Logistics (Gold/Brass)**
-*   **Mechanical Belts & Depots:** Transport items smoothly across your factory.
-*   **Chutes & Funnels:** Drop items vertically into containers, or use Smart Funnels to drag specific items off moving belts using 3-slot ghost filters, category matching, and exact-count batching.
-*   **Item Vaults:** Large-capacity, multi-block storage that can be safely glued to moving piston contraptions.
-*   **Portable Interfaces:** Bridge static automation lines with moving contraptions (and Steampunk Blimps) to automatically refuel, repair, and transfer fluids and cargo on the fly.
-*   **Deployers:** Simulate player actions to automatically place blocks, use tools, and interact with the world.
-
-## Documentation & Telemetry
-
-*   **Kinetica Engineering Guide:** Craft the Guide Book (Andesite Alloy + Book) or type `/kinetica` to access a comprehensive in-game manual. Features dynamic stress/RPM calculations and live 3D isometric previews of every machine!
-*   **Engineer's Glasses:** Never guess why a machine stopped working. Craft the Kinetic Engineer's Glasses (Glass + Gold Ingot) and wear them in your helmet slot. Looking at any kinetic machine will display a live left-side HUD showing:
-    *   Current RPM and network stress.
-    *   Available vs. Consumed Kinetic Units (KU).
-    *   Live item filtering, batch sizes, and flow direction for Funnels.
-    *   Contents and capacities of multi-block Item Vaults.
-
-## Dependencies
-This mod is designed specifically for **Mineclonia** and **VoxeLibre** and relies on standard APIs (`mcl_core`, `mcl_sounds`, `mcl_formspec`, `mcl_experience`, `mcl_pistons`, `mcl_redstone`).
-*   **Optional Integration:** `steampunk_blimp` (Auto-refueling and cargo transfer via Portable Interfaces).
+Harness water, wind, and pressurized steam to generate Rotational Power (KU), transmit it through 3D shafts, cogwheels, gearboxes, and twistable chain drives, and power a full suite of kinetic processing and logistics machines.
 
 ---
 
-## Media Credits & Licenses
+## Core Systems & Progression
 
-**3D Models:**
-*   `kinetica_water_wheel_big.obj`: Original 3D model created by **Slikko** (CC BY-SA 4.0).
+### Tier 1: Basic Kinetics (Andesite & Wood)
+* **Andesite Alloy & Casings:** Craft Andesite Alloy and right-click Wood Logs in-world to create Andesite, Copper, Gold, or Brass Casings.
+* **Hand Cranks, Big Water Wheels & Windmill Bearings:** Generate early-game kinetic power from manual cranking, flowing water, or auto-chaining Windmill Sails.
+* **3D Shafts, Cogwheels, Gearboxes, Clutches, Gearshifts & Encased Chain Drives:** Transmit power along straight runs, step speed 2x / 0.5x via diagonal Cogwheel ratios, turn 90-degree corners with Large Cogwheels or Gearboxes, relay and twist shaft axes 90 degrees along Create-style Encased Chain Drives, and sever or reverse networks with Analog-threshold Clutches and Gearshifts.
 
-**Textures:**
-*   **Original Hand-Painted Textures (by Slikko — CC BY-SA 4.0):** All custom casings (`andisite`, `copper`, `gold`), variable gearboxes, gearboxes, gearshifts, clutches, windmill bearings, chain drives, encased fans, chutes, feeders, water pumps, steam turbines, belts, shafts, glue, vaults, portable interfaces, `kinetica_guide_book.png`, `kinetica_waterwheel_panel.png`, and engineer's glasses were hand-painted by **Slikko**.
+### Tier 2: Heavy Industry (Iron)
+* **Mechanical Press & Basin:** Stamp Iron, Copper, Gold, and Brass ingots into Metal Sheets, finish Microchips, and auto-compact 2x2 / 3x3 recipes.
+* **Mechanical Mixer & Blaze Burner:** Blend alloys (Brass Ingots), melt Liquid Redstone Flux, and craft Blaze Cake Bases & Circuit Wafers over 3-stage Blaze Burners (Smouldering, Kindled, and Seething Blaze Cake overdrive).
+* **Mechanical Drill, Saw, Encased Fan & Crushing Wheels:** Automate tunnel bores, whole-tree felling, bulk washing/blasting/smoking/haunting, and bonus ore crushing with XP drops.
 
-*   **Mineclonia / VoxeLibre Assets (CC BY-SA 4.0):** `kinetica_pipe.png`, and the steam generator textures are copied or modified from **Mineclonia** / **VoxeLibre** (based on **Pixel Perfection** by **XSSheep** and Mineclonia/VoxeLibre contributors).
+### Tier 3: Fluids & Pressurized Steam (Copper)
+* **Copper Fluid Pipes, Mechanical Fluid Pumps & Multi-Block Fluid Tanks:** Move any liquid (Water, Lava, Liquid Redstone, Milk, Honey) and merge seamless 1x1, 2x2, or 3x3 Copper Fluid Tanks up to 16 blocks tall.
+* **Pressurized Steam Engines, Steam Generators & Turbines:** Mount 2-block animated Steam Engines onto heated, water-fed Copper Fluid Tanks for massive late-game power (up to 32,768 KU per engine @ 64/96 RPM), or run compact Steam Generators and Turbines.
+* **Spout:** Pour measured fluids onto items on Depots or Belts to craft Blaze Cakes, Coated Circuit Wafers, Concrete, and Mud.
 
-**Audio:**
-*   **Original Audio (by Slikko — CC BY-SA 4.0):** Drills, crushers, saws, fans, steam generators, water pumps, and turbines.
+### Tier 4: Smart Logistics, Contraptions & Wireless Redstone (Gold / Brass)
+* **Rotation Speed Controller & Sequenced Gearshift:** Precision -512 to +512 RPM control (with Analog 0-15 Redstone scaling) and programmable 5-step kinetic sequences.
+* **Belts, Mechanical Escalators, Chutes, Funnels, Tunnels, Depots & Mechanical Arms:** Build high-throughput item factories with ghost filters, directional 3-way Brass Tunnel sorters, and articulated 5-block robotic arms.
+* **Auto Crafter (3x3), Mechanical Feeder & Deployer:** Automate crafting with ghost templates, 3x3 crop/tree/animal farming, and world interaction.
+* **Super Glue, Pistons, Mechanical Bearings, Item Vaults, Portable Interfaces, Luxury Cushions & Schematicannon:** Assemble moving contraptions, dock storage/fluid interfaces, ride cushioned seats, and construct `.mts` blueprints automatically.
+* **Wireless & Analog Redstone Suite:** Analog Lever (0-15), 2-slot wireless Redstone Links (up to 128 blocks), 8-channel handheld Linked Controller, Redstone Contact, Threshold Switch, Smart Observer, Powered Toggle Latch, Powered SR Latch, 3-in-1 Pulse Relay, and mutually-exclusive Rose Quartz Lamps.
+
+---
+
+## Documentation, Telemetry & Configuration
+* **Kinetica Engineering Guide:** Craft the Guide Book (Andesite Alloy + Book) or run `/kinetica` for the interactive manual with visual crafting, mixing, spouting, and pressing recipes.
+* **Engineer's Glasses:** Wear in your head armor slot for a live HUD showing RPM, KU stress pools, boiler levels, filter states, and Item Vault contents.
+* **Luanti Settings (`settingtypes.txt`):** Configure audio volume, RPM/network caps, Super Glue & contraption limits, Item Vault capacity, Schematicannon range, Redstone Link range, and 3D rotor render distance directly in Luanti's Settings menu.
+
+## Dependencies
+* **Required:** `mcl_core`, `mcl_sounds`, `mcl_formspec`, `mcl_experience`, `mcl_pistons`, `mcl_redstone`
+* **Optional:** `mcl_copper`, `mcl_deepslate`, `mcl_nether`, `mcl_raw_ores`, `mcl_honey`, `mcl_armor`, `mcl_hunger`, `mesecons`, `steampunk_blimp`

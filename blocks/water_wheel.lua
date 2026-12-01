@@ -1,12 +1,36 @@
 -- kinetica/water_wheel.lua
 kinetica = kinetica or {}
 
-local BIG_WHEEL_KU       = 256
-local BIG_WHEEL_RPM      = 4
-local MAX_WATER_WHEELS   = kinetica.MAX_WATER_WHEELS or 10
-local VISUAL_SPEED_MULT  = 0.25
-local YAW_OFFSET_DEG     = 90
-local INVERT_VISUAL_SPIN = false
+local CONFIG = {
+    BIG_WHEEL_KU          = 256,
+    BIG_WHEEL_RPM         = 4,
+    MAX_WATER_WHEELS      = kinetica.MAX_WATER_WHEELS or 10,
+    VISUAL_SPEED_MULT     = 0.25,
+    YAW_OFFSET_DEG        = 90,
+    INVERT_VISUAL_SPIN    = false,
+    ENTITY_STEP_INTERVAL  = (kinetica.api and kinetica.api.settings and kinetica.api.settings.get_float("kinetica_rotor_step_interval", 0.05, 0.02, 0.25)) or 0.05,
+    PLAYER_CHECK_INTERVAL = 2.0,
+    ACTIVE_RENDER_DIST    = (kinetica.api and kinetica.api.settings and kinetica.api.settings.get_float("kinetica_rotor_render_distance", 32.0, 8.0, 96.0)) or 32.0,
+}
+
+local BIG_WHEEL_KU       = CONFIG.BIG_WHEEL_KU
+local BIG_WHEEL_RPM      = CONFIG.BIG_WHEEL_RPM
+local MAX_WATER_WHEELS   = CONFIG.MAX_WATER_WHEELS
+local VISUAL_SPEED_MULT  = CONFIG.VISUAL_SPEED_MULT
+local YAW_OFFSET_DEG     = CONFIG.YAW_OFFSET_DEG
+local INVERT_VISUAL_SPIN = CONFIG.INVERT_VISUAL_SPIN
+local RENDER_DIST_SQ     = CONFIG.ACTIVE_RENDER_DIST * CONFIG.ACTIVE_RENDER_DIST
+
+local function any_player_near(pos, dist_sq)
+    for _, player in ipairs(core.get_connected_players()) do
+        local p = player:get_pos()
+        if p then
+            local dx, dy, dz = p.x - pos.x, p.y - pos.y, p.z - pos.z
+            if (dx * dx + dy * dy + dz * dz) <= dist_sq then return true end
+        end
+    end
+    return false
+end
 
 kinetica.BIG_WHEEL_KU  = BIG_WHEEL_KU
 kinetica.BIG_WHEEL_RPM = BIG_WHEEL_RPM
@@ -92,12 +116,25 @@ core.register_entity("kinetica:water_wheel_big_mesh", {
     end,
 
     on_step = function(self, dtime)
-        if self.speed and self.speed ~= 0 then
-            self.angle = self.angle + (self.speed * dtime)
-            if self.angle > math.pi * 2 then self.angle = self.angle - (math.pi * 2) end
-            if self.angle < -math.pi * 2 then self.angle = self.angle + (math.pi * 2) end
-            self.object:set_rotation({x = self.angle, y = self.yaw, z = 0})
+        self._check_acc = (self._check_acc or 0) + dtime
+        if self._check_acc >= CONFIG.PLAYER_CHECK_INTERVAL then
+            self._check_acc = 0
+            local p = self.object:get_pos()
+            if not p then self.object:remove(); return end
+            local node = core.get_node(vector.round(p))
+            if node.name ~= "kinetica:water_wheel_big_casing" and node.name ~= "kinetica:water_wheel_big" then
+                self.object:remove()
+                return
+            end
+            self._sleeping = not any_player_near(p, RENDER_DIST_SQ)
         end
+        if self._sleeping or not self.speed or self.speed == 0 then return end
+        self._step_acc = (self._step_acc or 0) + dtime
+        if self._step_acc < CONFIG.ENTITY_STEP_INTERVAL then return end
+        local dt = self._step_acc
+        self._step_acc = 0
+        self.angle = (self.angle + (self.speed * dt)) % (math.pi * 2)
+        self.object:set_rotation({x = self.angle, y = self.yaw, z = 0})
     end,
 })
 

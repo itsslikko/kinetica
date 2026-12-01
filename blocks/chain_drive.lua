@@ -1,26 +1,26 @@
+-- kinetica/blocks/chain_drive.lua
+-- Create-Style Encased Chain Drive: relays identical RPM & spin along connected lines,
+-- supports 90-degree shaft twisting (Right-Click to rotate axis), with real 3D through-shafts!
 kinetica = kinetica or {}
 
+-- ============================================================================
+-- TOP CONFIGURATION SECTION
+-- ============================================================================
 local CONFIG = {
-    FRICTION_FINE_KU = 1,
-    MAX_RPM_CAP      = 1024,
-    TIMER_INTERVAL   = 0.25,
-    ANIM_TIERS = {
-        { name = "crawl",  max_rpm = 5,    length = 0.85 },
-        { name = "slow",   max_rpm = 15,   length = 0.48 },
-        { name = "medium", max_rpm = 63,   length = 0.24 },
-        { name = "fast",   max_rpm = 255,  length = 0.11 },
-        { name = "hyper",  max_rpm = 1024, length = 0.05 },
-    },
-    STRIP_CW_CCW_FROM_TEXT        = true,
-    HIDE_INFOTEXT_WITHOUT_GLASSES = false,
-    TEX_FRONT         = "kinetica_chain_drive_front.png",
-    TEX_SIDE          = "kinetica_chain_drive_side.png",
-    TEX_SHAFT_OVERLAY = "kinetica_shaft_connecting_overlay.png",
+    FRICTION_FINE_KU              = 1,
+    TIMER_INTERVAL                = 0.50,
+    HIDE_INFOTEXT_WITHOUT_GLASSES = (kinetica.api and kinetica.api.settings and kinetica.api.settings.get_bool("kinetica_hide_infotext_without_glasses", false)) or false,
+    ALLOW_RIGHTCLICK_AXIS_TWIST   = true, -- Right-click with empty hand/wrench to twist shaft 90 deg
+
+    TEX_FRONT = "kinetica_chain_drive_front.png",
+    TEX_SIDE  = "kinetica_chain_drive_side.png",
 }
 
-local IDLE    = "kinetica:chain_drive"
-local ACT_CW  = "kinetica:chain_drive_active_cw"
-local ACT_CCW = "kinetica:chain_drive_active_ccw"
+kinetica.CHAIN_DRIVE_FINE_KU = CONFIG.FRICTION_FINE_KU
+
+local IDLE          = "kinetica:chain_drive"
+local raw_get_node  = core.get_node
+local raw_swap_node = core.swap_node
 
 local DIRS = {
     {x =  1, y =  0, z =  0}, {x = -1, y =  0, z =  0},
@@ -49,30 +49,48 @@ local function axis_to_param2(axis)
     else return 0 end
 end
 
-local function get_anim_tier_name(rpm)
-    local clamped = math.min(CONFIG.MAX_RPM_CAP, math.max(0, rpm or 0))
-    for _, tier in ipairs(CONFIG.ANIM_TIERS) do
-        if clamped <= tier.max_rpm then
-            return tier.name
-        end
-    end
-    return CONFIG.ANIM_TIERS[#CONFIG.ANIM_TIERS].name
+local function axis_to_key(axis)
+    if axis.y ~= 0 then return "Y"
+    elseif axis.x ~= 0 then return "X"
+    else return "Z" end
 end
 
-local function clean_cw_ccw_text(str)
-    if not str or str == "" then return "" end
-    if not CONFIG.STRIP_CW_CCW_FROM_TEXT then return str end
-    str = string.gsub(str, "%s*%[CW%]", "")
-    str = string.gsub(str, "%s*%[CCW%]", "")
-    str = string.gsub(str, "%s*%(CW%)", "")
-    str = string.gsub(str, "%s*%(CCW%)", "")
-    str = string.gsub(str, "ACTIVE CW", "ACTIVE")
-    str = string.gsub(str, "ACTIVE CCW", "ACTIVE")
-    str = string.gsub(str, "Active CW", "Active")
-    str = string.gsub(str, "Active CCW", "Active")
-    str = string.gsub(str, "%s+CW([%s%)%]%|])", "%1")
-    str = string.gsub(str, "%s+CCW([%s%)%]%|])", "%1")
-    return str
+local function is_perp_to_axis(dir, ax)
+    return (math.abs(dir.x) * ax.x + math.abs(dir.y) * ax.y + math.abs(dir.z) * ax.z) == 0
+end
+
+-- Create-style Chain Drive coupling hook called by api.lua:
+-- Two adjacent Chain Drives couple whenever the link direction is perpendicular to BOTH shaft axes!
+-- This allows straight parallel chain lines AND 90-degree twisted shaft outputs along the chain line.
+function kinetica.are_chain_drives_coupled(nodeA, nodeB, dir, posA, posB)
+    local axA = abs_axis(nodeA.param2)
+    local axB = abs_axis(nodeB.param2)
+    if is_perp_to_axis(dir, axA) and is_perp_to_axis(dir, axB) then
+        return true, 1
+    end
+    return false, 1
+end
+
+local function count_chain_links(pos, node)
+    local ax = abs_axis(node.param2)
+    local links = 0
+    for _, d in ipairs(DIRS) do
+        if is_perp_to_axis(d, ax) then
+            local nn = raw_get_node(add(pos, d))
+            if is_chain_drive(nn.name) and is_perp_to_axis(d, abs_axis(nn.param2)) then
+                links = links + 1
+            end
+        end
+    end
+    return links
+end
+
+local function sync_chain_drive_rotor(pos, node, rpm, spin_dir)
+    if not (kinetica.rotors and kinetica.rotors.sync_through) then return end
+    node = node or raw_get_node(pos)
+    if not is_chain_drive(node.name) then return end
+    local ax_key = axis_to_key(abs_axis(node.param2))
+    kinetica.rotors.sync_through(pos, IDLE, ax_key, rpm or 0, spin_dir or 0)
 end
 
 local function format_chain_drive_glasses_info(pos, node)
@@ -81,86 +99,85 @@ local function format_chain_drive_glasses_info(pos, node)
     local supply_ku = meta:get_int("network_supply_ku")
     local avail_ku  = meta:get_int("rotational_power")
     local now       = math.floor(core.get_gametime())
-    local is_active = (supply_ku > 0 and rpm > 0 and now < meta:get_int("lit_until"))
+    local is_active = (supply_ku > 0 and rpm > 0 and now <= meta:get_int("lit_until") and meta:get_int("network_overstressed") == 0)
 
-    local ax = abs_axis(node.param2)
+    local ax       = abs_axis(node.param2)
     local axis_lbl = (ax.y ~= 0) and "Vertical (Y)" or ((ax.x ~= 0) and "East-West (X)" or "North-South (Z)")
+    local links    = count_chain_links(pos, node)
+
+    local T = kinetica.api and kinetica.api.telemetry
+    if not T then return "" end
 
     return table.concat({
-        "=== KINETIC GLASSES TELEMETRY ===",
-        "Block:  Encased Chain Drive",
-        "State:  " .. (is_active and "ACTIVE" or "IDLE"),
-        string.format("Speed:  %.1f RPM", is_active and rpm or 0),
-        string.format("Power:  %d / %d KU Avail (-%d KU Fine)", is_active and avail_ku or 0, supply_ku, CONFIG.FRICTION_FINE_KU),
-        "Axle:   " .. axis_lbl,
+        "┌─ ENGINEER'S GLASSES ──────────────",
+        "│  Block: Encased Chain Drive",
+        "│  ● STATE: " .. (is_active and "ACTIVE" or "IDLE"),
+        "├─ KINETIC NETWORK ─────────────────",
+        T.kv_row("Speed",  string.format("%.1f RPM", is_active and rpm or 0)),
+        T.kv_row("Stress", string.format("-%d KU Fine (%d / %d KU Avail)", CONFIG.FRICTION_FINE_KU, is_active and avail_ku or 0, supply_ku)),
+        "├─ CHAIN DRIVE ─────────────────────",
+        T.kv_row("Shaft Axis", axis_lbl),
+        T.kv_row("Chain Links", tostring(links) .. " Connected"),
+        "└───────────────────────────────────",
     }, "\n")
-end
-
-local raw_get_node  = core.get_node
-local raw_swap_node = core.swap_node
-
-local function sync_chain_drive_tier_and_text(pos)
-    local node = raw_get_node(pos)
-    if not is_chain_drive(node.name) then return end
-
-    local meta      = core.get_meta(pos)
-    local now       = math.floor(core.get_gametime())
-    local rpm       = meta:get_float("rpm")
-    local supply_ku = meta:get_int("network_supply_ku")
-    local avail_ku  = meta:get_int("rotational_power")
-    local spin_dir  = meta:get_int("spin_dir")
-    local is_active = (node.name ~= IDLE) and (supply_ku > 0 and rpm > 0 and now < meta:get_int("lit_until"))
-
-    if is_active then
-        local back      = core.facedir_to_dir(node.param2) or {x = 0, y = 0, z = 1}
-        local axis_sign = back.x + back.y + back.z
-        local vis       = (spin_dir * axis_sign >= 0) and 1 or -1
-        local dir_tag   = (vis == 1) and "cw" or "ccw"
-        local tier_name   = get_anim_tier_name(rpm)
-        local target_name = IDLE .. "_" .. tier_name .. "_" .. dir_tag
-        if node.name ~= target_name and core.registered_nodes[target_name] then
-            raw_swap_node(pos, {name = target_name, param2 = node.param2})
-            node.name = target_name
-        end
-    end
-
-    meta:set_string("glasses_info", format_chain_drive_glasses_info(pos, node))
-
-    if CONFIG.HIDE_INFOTEXT_WITHOUT_GLASSES then
-        meta:set_string("infotext", "")
-    else
-        local cur_info = meta:get_string("infotext")
-        if cur_info ~= "" then
-            meta:set_string("infotext", clean_cw_ccw_text(cur_info))
-        elseif is_active then
-            meta:set_string("infotext", string.format(
-                "Encased Chain Drive: ACTIVE (-%d KU fine | %d KU avail / %d KU total | %.0f RPM)",
-                CONFIG.FRICTION_FINE_KU, avail_ku, supply_ku, rpm
-            ))
-        else
-            meta:set_string("infotext", string.format(
-                "Encased Chain Drive: Idle (%d KU Fine | Shares KU & RPM on Demand)",
-                CONFIG.FRICTION_FINE_KU
-            ))
-        end
-    end
-
-    local timer = core.get_node_timer(pos)
-    if is_active and not timer:is_started() then
-        timer:start(CONFIG.TIMER_INTERVAL)
-    end
 end
 
 if kinetica.api and kinetica.api.telemetry then
     kinetica.api.telemetry.register_formatter(IDLE, format_chain_drive_glasses_info)
 end
 
-local function chain_drive_timer(pos, elapsed)
+function kinetica.wake_chain_drive(pos, node, rpm, spin_dir, demand_ku, avail_ku, supply_ku)
+    node = node or raw_get_node(pos)
+    local canon_p2 = axis_to_param2(abs_axis(node.param2))
+    if node.name ~= IDLE or node.param2 ~= canon_p2 then
+        raw_swap_node(pos, {name = IDLE, param2 = canon_p2})
+        node = {name = IDLE, param2 = canon_p2}
+    end
+    sync_chain_drive_rotor(pos, node, rpm, spin_dir)
+
+    local meta = core.get_meta(pos)
+    if CONFIG.HIDE_INFOTEXT_WITHOUT_GLASSES then
+        meta:set_string("infotext", "")
+    else
+        meta:set_string("infotext", string.format(
+            "Encased Chain Drive: ACTIVE (-%d KU fine | %s KU avail / %s KU total | %s RPM)",
+            CONFIG.FRICTION_FINE_KU,
+            kinetica.format_int and kinetica.format_int(avail_ku) or tostring(avail_ku),
+            kinetica.format_int and kinetica.format_int(supply_ku) or tostring(supply_ku),
+            kinetica.format_rpm and kinetica.format_rpm(rpm) or tostring(rpm)
+        ))
+    end
+    meta:set_string("glasses_info", format_chain_drive_glasses_info(pos, node))
+end
+
+local function set_chain_drive_idle(pos, node, reason_text)
+    node = node or raw_get_node(pos)
+    local canon_p2 = axis_to_param2(abs_axis(node.param2))
+    if node.name ~= IDLE or node.param2 ~= canon_p2 then
+        raw_swap_node(pos, {name = IDLE, param2 = canon_p2})
+        node = {name = IDLE, param2 = canon_p2}
+    end
+    sync_chain_drive_rotor(pos, node, 0, 0)
+    local meta = core.get_meta(pos)
+    if CONFIG.HIDE_INFOTEXT_WITHOUT_GLASSES then
+        meta:set_string("infotext", "")
+    else
+        meta:set_string("infotext", reason_text or string.format(
+            "Encased Chain Drive: Idle (%d KU Fine | R-Click Empty Hand to Twist Shaft 90°)",
+            CONFIG.FRICTION_FINE_KU
+        ))
+    end
+    meta:set_string("glasses_info", format_chain_drive_glasses_info(pos, node))
+end
+
+local function chain_drive_timer(pos)
     local now  = math.floor(core.get_gametime())
     local meta = core.get_meta(pos)
+    local node = raw_get_node(pos)
 
     if now < meta:get_int("lit_until") then
-        sync_chain_drive_tier_and_text(pos)
+        sync_chain_drive_rotor(pos, node, meta:get_float("rpm"), meta:get_int("spin_dir"))
+        meta:set_string("glasses_info", format_chain_drive_glasses_info(pos, node))
         return true
     end
 
@@ -169,22 +186,17 @@ local function chain_drive_timer(pos, elapsed)
     end
 
     if math.floor(core.get_gametime()) < meta:get_int("lit_until") then
-        sync_chain_drive_tier_and_text(pos)
         return true
     end
 
-    if kinetica.set_node_idle then
-        kinetica.set_node_idle(pos, raw_get_node(pos))
-    end
-    sync_chain_drive_tier_and_text(pos)
+    set_chain_drive_idle(pos, raw_get_node(pos))
     return false
 end
 
 local function preferred_axis(pos)
     for _, d in ipairs(DIRS) do
         local nn = raw_get_node(add(pos, d))
-        if kinetica.is_shaft and kinetica.is_shaft(nn.name)
-           and kinetica.is_Aligned_With_Dir(nn.param2, d) then
+        if kinetica.is_shaft and kinetica.is_shaft(nn.name) and kinetica.is_Aligned_With_Dir(nn.param2, d) then
             return {x = math.abs(d.x), y = math.abs(d.y), z = math.abs(d.z)}
         end
     end
@@ -206,152 +218,138 @@ local function look_axis(placer)
 end
 
 local function chain_drive_on_place(itemstack, placer, pointed_thing)
-    if pointed_thing.type ~= "node" then
-        return itemstack
-    end
-
+    if pointed_thing.type ~= "node" then return itemstack end
     local under_node = raw_get_node(pointed_thing.under)
     local under_def  = core.registered_nodes[under_node.name]
     local sneaking   = placer and placer:is_player() and placer:get_player_control().sneak
 
-    if under_def and under_def.on_rightclick and not sneaking then
+    if under_def and under_def.on_rightclick and not sneaking and not is_chain_drive(under_node.name) then
         return under_def.on_rightclick(pointed_thing.under, under_node, placer, itemstack, pointed_thing) or itemstack
     end
 
     local place_pos = pointed_thing.above
-    if under_def and under_def.buildable_to then
-        place_pos = pointed_thing.under
-    end
+    if under_def and under_def.buildable_to then place_pos = pointed_thing.under end
 
     local axis = nil
-    if not sneaking then
-        axis = preferred_axis(place_pos)
-    end
-    if not axis then
-        axis = look_axis(placer)
-    end
+    if not sneaking then axis = preferred_axis(place_pos) end
+    if not axis then axis = look_axis(placer) end
 
     return core.item_place_node(itemstack, placer, pointed_thing, axis_to_param2(axis))
 end
 
-local function make_chain_overlay(reverse, anim_length)
-    local casing = CONFIG.TEX_FRONT
-    local shaft  = CONFIG.TEX_SHAFT_OVERLAY
-
-    local tex = "[combine:16x64" ..
-        ":0,0="  .. casing ..
-        ":0,16=" .. casing ..
-        ":0,32=" .. casing ..
-        ":0,48=" .. casing
-
-    if reverse then
-        tex = tex ..
-            ":0,0=("  .. shaft .. "\\^[sheet\\:1x4\\:0,0)" ..
-            ":0,16=(" .. shaft .. "\\^[sheet\\:1x4\\:0,3)" ..
-            ":0,32=(" .. shaft .. "\\^[sheet\\:1x4\\:0,2)" ..
-            ":0,48=(" .. shaft .. "\\^[sheet\\:1x4\\:0,1)"
-    else
-        tex = tex .. ":0,0=" .. shaft
+-- Create-style 90-degree axis twist on right-click with empty hand or wrench!
+local function chain_drive_on_rightclick(pos, node, clicker, itemstack, pointed_thing)
+    if not CONFIG.ALLOW_RIGHTCLICK_AXIS_TWIST or not clicker or not clicker:is_player() then
+        return itemstack
+    end
+    local wname = itemstack and itemstack:get_name() or ""
+    if itemstack and not itemstack:is_empty() and not string.find(wname, "wrench") then
+        if core.registered_nodes[wname] then
+            return core.item_place_node(itemstack, clicker, pointed_thing)
+        end
+        return itemstack
     end
 
-    return {
-        name = tex,
-        animation = {
-            type     = "vertical_frames",
-            aspect_w = 16,
-            aspect_h = 16,
-            length   = anim_length or 0.24,
-        },
-    }
+    local pname = clicker:get_player_name()
+    if core.is_protected(pos, pname) then
+        core.record_protection_violation(pos, pname)
+        return itemstack
+    end
+
+    -- Cycle Z (0) -> X (1) -> Y (4) -> Z (0)
+    local cur_ax = abs_axis(node.param2)
+    local next_p2 = (cur_ax.z ~= 0) and 1 or ((cur_ax.x ~= 0) and 4 or 0)
+    raw_swap_node(pos, {name = IDLE, param2 = next_p2})
+    local new_node = raw_get_node(pos)
+    sync_chain_drive_rotor(pos, new_node, 0, 0)
+    kinetica.api.sound.play_once("default_place_node_metal", {pos = pos, gain = 0.45, max_hear_distance = 10})
+    local ax_lbl = (next_p2 == 4) and "Y (Vertical)" or ((next_p2 == 1) and "X (East-West)" or "Z (North-South)")
+    core.chat_send_player(pname, "[Kinetica] Encased Chain Drive shaft axis rotated to " .. ax_lbl)
+    if kinetica.schedule_network_update then
+        kinetica.schedule_network_update(pos)
+    end
+    return itemstack
 end
 
-local idle_face = "[combine:16x16:0,0=" .. CONFIG.TEX_FRONT .. ":0,0=" .. CONFIG.TEX_SHAFT_OVERLAY
-local SIDE      = CONFIG.TEX_SIDE
+local CHAIN_BOX = {
+    type = "fixed",
+    fixed = {
+        {-8/16, -8/16, -7/16,  8/16,  8/16,  7/16}, -- Main iron-clad chain housing (recessed +-Z for 3D shaft)
+    },
+}
+local FULL_BOX = {type = "fixed", fixed = {-0.5, -0.5, -0.5, 0.5, 0.5, 0.5}}
+local SIDE     = CONFIG.TEX_SIDE
+local FRONT    = CONFIG.TEX_FRONT
 
-local base_groups   = {pickaxey = 1, kinetic_receiver = 1, kinetica_chain_drive = 1}
-local active_groups = {pickaxey = 1, kinetic_receiver = 1, kinetica_chain_drive = 1, not_in_creative_inventory = 1}
+core.register_node(IDLE, {
+    description           = "Encased Chain Drive (1 KU Fine | Create-Style Chain Relay & 90° Twist)\nPlace side-by-side to relay identical RPM & spin. Right-Click empty hand to twist shaft axis 90°!",
+    drawtype              = "nodebox",
+    node_box              = CHAIN_BOX,
+    selection_box         = FULL_BOX,
+    collision_box         = FULL_BOX,
+    paramtype             = "light",
+    paramtype2            = "facedir",
+    sunlight_propagates   = true,
+    is_ground_content     = false,
+    tiles                 = {SIDE, SIDE, SIDE, SIDE, FRONT, FRONT},
+    on_place              = chain_drive_on_place,
+    on_rightclick         = chain_drive_on_rightclick,
+    groups                = {pickaxey = 1, handy = 1, kinetic_receiver = 1, kinetica_chain_drive = 1},
+    _mcl_hardness         = 2.5,
+    _mcl_blast_resistance = 3.0,
+    sounds                = mcl_sounds and mcl_sounds.node_sound_wood_defaults and mcl_sounds.node_sound_wood_defaults() or nil,
 
-local function register_chain_drive_variant(node_name, back_tile, front_tile, is_base)
-    core.register_node(node_name, {
-        description = is_base
-            and "Encased Chain Drive (1 KU Fine | Shares KU & RPM on Demand)"
-            or  "Encased Chain Drive",
-        tiles = {
-            SIDE, SIDE, SIDE, SIDE,
-            back_tile,
-            front_tile,
-        },
-        paramtype2 = "facedir",
-        on_place = is_base and chain_drive_on_place or nil,
-        drop = IDLE,
-        groups = is_base and base_groups or active_groups,
-        _mcl_hardness = 2.5,
-        _mcl_blast_resistance = 3.0,
-        sounds = mcl_sounds.node_sound_wood_defaults(),
+    on_construct = function(pos)
+        local node = raw_get_node(pos)
+        local canon_p2 = axis_to_param2(abs_axis(node.param2))
+        if node.param2 ~= canon_p2 then
+            raw_swap_node(pos, {name = IDLE, param2 = canon_p2})
+        end
+        set_chain_drive_idle(pos, raw_get_node(pos))
+        if kinetica.schedule_network_update then kinetica.schedule_network_update(pos) end
+    end,
 
-        on_construct = is_base and function(pos)
-            local node = raw_get_node(pos)
-            local canon_p2 = axis_to_param2(abs_axis(node.param2))
-            if node.param2 ~= canon_p2 then
-                raw_swap_node(pos, {name = node.name, param2 = canon_p2})
-            end
-            if kinetica.set_node_idle then
-                kinetica.set_node_idle(pos, raw_get_node(pos))
-            end
-            sync_chain_drive_tier_and_text(pos)
-            
-            if kinetica.api and kinetica.api.network.schedule_update then
-                kinetica.api.network.schedule_update(pos)
-            end
-        end or nil,
+    on_destruct = function(pos)
+        if kinetica.rotors then kinetica.rotors.clear(pos) end
+    end,
 
-        after_dig_node = function(pos)
-            if kinetica.api and kinetica.api.network.schedule_update then
-                kinetica.api.network.schedule_update(pos)
-            end
-        end,
+    after_dig_node = function(pos)
+        if kinetica.rotors then kinetica.rotors.clear(pos) end
+        if kinetica.schedule_network_update then kinetica.schedule_network_update(pos) end
+    end,
 
-        on_timer = chain_drive_timer,
-    })
-end
+    on_timer = chain_drive_timer,
+})
 
-register_chain_drive_variant(IDLE, idle_face, idle_face, true)
-
-local med_cw  = make_chain_overlay(false, 0.24)
-local med_ccw = make_chain_overlay(true,  0.24)
-register_chain_drive_variant(ACT_CW,  med_ccw, med_cw,  false)
-register_chain_drive_variant(ACT_CCW, med_cw,  med_ccw, false)
-
-for _, tier in ipairs(CONFIG.ANIM_TIERS) do
-    local t_cw  = make_chain_overlay(false, tier.length)
-    local t_ccw = make_chain_overlay(true,  tier.length)
-
-    local name_cw  = IDLE .. "_" .. tier.name .. "_cw"
-    local name_ccw = IDLE .. "_" .. tier.name .. "_ccw"
-
-    register_chain_drive_variant(name_cw,  t_ccw, t_cw,  false)
-    register_chain_drive_variant(name_ccw, t_cw,  t_ccw, false)
+-- Legacy migration aliases for existing worlds
+core.register_alias("kinetica:chain_drive_active",     IDLE)
+core.register_alias("kinetica:chain_drive_active_cw",  IDLE)
+core.register_alias("kinetica:chain_drive_active_ccw", IDLE)
+for _, tier in ipairs({"crawl", "slow", "medium", "fast", "hyper", "ultra"}) do
+    core.register_alias("kinetica:chain_drive_" .. tier .. "_cw",  IDLE)
+    core.register_alias("kinetica:chain_drive_" .. tier .. "_ccw", IDLE)
 end
 
 core.register_lbm({
-    label             = "Sync kinetica Chain Drives on chunk load",
+    label             = "Restore kinetica 3D Chain Drive rotors on chunk load",
     name              = "kinetica:sync_chain_drives_lbm",
     nodenames         = {"group:kinetica_chain_drive"},
     run_at_every_load = true,
     action = function(pos, node)
-        sync_chain_drive_tier_and_text(pos)
+        local meta = core.get_meta(pos)
+        local now  = math.floor(core.get_gametime())
+        local act  = (meta:get_int("network_supply_ku") > 0 and meta:get_float("rpm") > 0 and now <= meta:get_int("lit_until"))
+        sync_chain_drive_rotor(pos, node, act and meta:get_float("rpm") or 0, act and meta:get_int("spin_dir") or 0)
         local timer = core.get_node_timer(pos)
-        if not timer:is_started() then
-            timer:start(CONFIG.TIMER_INTERVAL)
-        end
+        if not timer:is_started() then timer:start(CONFIG.TIMER_INTERVAL) end
     end,
 })
 
 core.register_craft({
     output = "kinetica:chain_drive 2",
     recipe = {
-        {"mcl_core:iron_ingot", "mcl_core:iron_ingot",    "mcl_core:iron_ingot"},
+        {"mcl_core:iron_ingot", "mcl_core:iron_ingot",      "mcl_core:iron_ingot"},
         {"kinetica:shaft",      "kinetica:andesite_casing", "kinetica:shaft"},
-        {"mcl_core:iron_ingot", "mcl_core:iron_ingot",    "mcl_core:iron_ingot"},
+        {"mcl_core:iron_ingot", "mcl_core:iron_ingot",      "mcl_core:iron_ingot"},
     },
 })

@@ -1,111 +1,118 @@
+-- kinetica/blocks/belt.lua
 kinetica = kinetica or {}
 
 local modname = core.get_current_modname() or "kinetica"
 local modpath = core.get_modpath(modname) or ""
 
+-- ============================================================================
+-- TOP CONFIGURATION SECTION
+-- ============================================================================
 local CONFIG = {
+    -- Belt Geometry & Kinetic Power
     MAX_BELT_LENGTH               = 16,
     BELT_HALF_THICKNESS           = 4 / 16,
+    BELT_HALF_WIDTH               = 7 / 16,  -- 14/16 wide so 3D shafts poke out cleanly
     MIN_RPM                       = 6,
     KU_PER_RPM                    = 1,
     MIN_KU                        = 1,
     MAX_KU                        = 32,
     MAX_RPM_CAP                   = 1024,
+
+    -- 8-Frame Smooth Tread Animation Tiers
+    TREAD_FRAMES                  = 8,
     ANIM_TIERS = {
-        { name = "crawl",  max_rpm = 10,   length = 0.75 },
-        { name = "slow",   max_rpm = 24,   length = 0.48 },
-        { name = "medium", max_rpm = 96,   length = 0.24 },
-        { name = "fast",   max_rpm = 255,  length = 0.11 },
-        { name = "hyper",  max_rpm = 1024, length = 0.05 },
+        { name = "crawl",  max_rpm = 10,   length = 0.72 },
+        { name = "slow",   max_rpm = 24,   length = 0.44 },
+        { name = "medium", max_rpm = 96,   length = 0.22 },
+        { name = "fast",   max_rpm = 255,  length = 0.10 },
+        { name = "hyper",  max_rpm = 1024, length = 0.045 },
     },
-    HIDE_INFOTEXT_WITHOUT_GLASSES = false,
+
+    -- 3D Rotating Pulley Shaft Entities (Synced with shaft.lua)
+    USE_3D_PULLEY_SHAFTS          = true,
+    PULLEY_STEP_INTERVAL          = 0.05,  -- 20 Hz smooth rotation
+    PULLEY_CHECK_INTERVAL         = 2.0,   -- Lazy player distance & node integrity check
+    PULLEY_RENDER_DIST            = 30.0,  -- Pulleys sleep when no player is nearby
+    INVERT_PULLEY_SPIN            = false,
+
+    -- Create-Style Placement Preview Box Entities
+    ENABLE_PLACEMENT_PREVIEW      = true,
+    PREVIEW_UPDATE_INTERVAL       = 0.10,  -- 10 Hz preview updates (only while placing)
+    PREVIEW_MAX_OVERFLOW_BOXES    = 4,     -- Extra no-go boxes shown beyond MAX_BELT_LENGTH
+    PREVIEW_BOX_SIZE              = 0.86,
+    TEX_PREVIEW_IN                = "kinetica_arm_box_in.png",  -- Can-place zone
+    TEX_PREVIEW_OUT               = "kinetica_arm_box_out.png", -- No-go zone
+
+    -- Smooth Velocity-Driven Item Movement
     TIMER_INTERVAL                = 0.20,
     MIN_ITEM_SPEED                = 0.85,
     MAX_ITEM_SPEED                = 6.50,
     SPEED_AT_MIN_RPM              = 0.85,
     MOB_SPEED_MULT                = 1.15,
-    ITEM_SURFACE_OFFSET           = 0.06,
-    CENTER_PULL_STRENGTH          = 12.0,
-    SURFACE_SNAP_STRENGTH         = 22.0,
+    ITEM_SURFACE_OFFSET           = 0.05,
+    CENTER_PULL_STRENGTH          = 8.5,
+    SURFACE_SNAP_STRENGTH         = 14.0,
+    MAX_SNAP_TELEPORT_DIST        = 0.42,  -- Only call set_pos if item is further than this
+    VEL_UPDATE_EPS                = 0.025, -- Packet throttle for velocity updates
+    ROT_UPDATE_EPS                = 0.025, -- Packet throttle for rotation updates
     LAY_ITEMS_FLAT                = true,
     TILT_ITEMS_ON_SLOPE           = true,
     MOVE_MOBS_AND_ANIMALS         = true,
     MOVE_PLAYERS                  = true,
     INVERT_BELT_DIRECTION         = false,
     INVERT_TOP_TEX_SCROLL         = false,
+    HIDE_INFOTEXT_WITHOUT_GLASSES = false,
+
+    -- Meshes & Textures
     TEX_BELT_ITEM                 = "kinetica_belt_item.png",
     TEX_BELT_TOP                  = "kinetica_belt_top.png",
     TEX_BELT_SIDE                 = "kinetica_belt_side.png",
+    TEX_SHAFT_3D                  = "kinetica_shaft_3d.png",
+    TEX_SHAFT_FALLBACK            = "kinetica_shaft_side_off.png",
     TEX_SHAFT_OVERLAY             = "kinetica_shaft_connecting_overlay.png",
+    SHAFT_MESH_X                  = "kinetica_shaft_x.obj",
+    SHAFT_MESH_Y                  = "kinetica_shaft_y.obj",
+    SHAFT_MESH_Z                  = "kinetica_shaft_z.obj",
 }
 
-local IDLE_NAME = "kinetica:belt"
-local BELT_ITEM = "kinetica:belt_item"
+local IDLE_NAME        = "kinetica:belt"
+local BELT_ITEM        = "kinetica:belt_item"
+local PULLEY_ENT_NAME  = "kinetica:belt_shaft_rotor"
+local PREVIEW_ENT_NAME = "kinetica:belt_preview_box"
 
-local HT = CONFIG.BELT_HALF_THICKNESS
-local player_selections   = {}
-local is_dismantling_belt = false
-local belt_relay_depth    = 0
-local belt_demand_guard   = false
+local HT               = CONFIG.BELT_HALF_THICKNESS
+local HW               = CONFIG.BELT_HALF_WIDTH
+local SQRT2            = math.sqrt(2)
+local SLOPE_TOP_OFFSET = HT * SQRT2
+local RENDER_DIST_SQ   = CONFIG.PULLEY_RENDER_DIST * CONFIG.PULLEY_RENDER_DIST
+
+local player_selections     = {}
+local player_previews       = {} -- pname -> { {obj=ObjectRef, mode="in"|"out"}, ... }
+local is_dismantling_belt   = false
+local belt_relay_depth      = 0
+local belt_demand_guard     = false
 
 local active_conveyor_nodes = {}
 local active_belt_spans     = {}
 local active_belt_items     = {}
+local pulley_entity_by_node = {}
 
-local function file_exists(filename)
-    if not filename or filename == "" then return false end
-    local ok, f = pcall(io.open, modpath .. "/textures/" .. filename, "r")
-    if ok and f then
-        f:close()
-        return true
-    end
+local function file_exists(rel)
+    if not rel or rel == "" then return false end
+    local ok, f = pcall(io.open, modpath .. "/" .. rel, "r")
+    if ok and f then f:close(); return true end
     return false
 end
 
--- Builds a Create-style looped conveyor belt inventory icon!
-local function build_create_belt_item_icon()
-    if file_exists(CONFIG.TEX_BELT_ITEM) then
-        return CONFIG.TEX_BELT_ITEM
+local TEX_SHAFT_3D = file_exists("textures/" .. CONFIG.TEX_SHAFT_3D)
+    and CONFIG.TEX_SHAFT_3D or CONFIG.TEX_SHAFT_FALLBACK
+
+local function calc_rotary_speed(rpm)
+    if kinetica.calc_rotary_rad_per_sec then
+        return kinetica.calc_rotary_rad_per_sec(rpm)
     end
-
-    local b = CONFIG.TEX_BELT_SIDE
-    local function px(hex, alpha, w, h)
-        return "(" .. b .. "\\^[resize\\:16x16\\^[colorize\\:" .. hex .. "\\:" .. tostring(alpha) ..
-               "\\^[sheet\\:" .. tostring(w) .. "x" .. tostring(h) .. "\\:0,0)"
-    end
-
-    local dark_rim    = px("#141619", 245, 1, 1) -- 16x16 base
-    local rubber_band = px("#2c3038", 235, 1, 2) -- 16x8 horizontal band
-    local tread_light = px("#454b56", 225, 1, 4) -- 16x4 inner belt surface
-    local hole_roller = px("#6e7685", 230, 8, 8) -- 2x2 roller axle hubs
-    local inner_gap   = px("#181a1f", 250, 2, 8) -- 8x2 dark center gap
-    local corner_cut  = px("#000000", 0,   8, 8)
-
-    -- Construct a crisp Create-style rounded horizontal belt loop with two end rollers
-    local top_edge    = "(" .. b .. "\\^[resize\\:12x8\\^[sheet\\:1x1\\:0,0\\^[colorize\\:#1b1e24\\:240)"
-    local mid_body    = "(" .. b .. "\\^[resize\\:14x6\\^[sheet\\:1x1\\:0,0\\^[colorize\\:#323741\\:230)"
-    local tread_strip = "(" .. b .. "\\^[resize\\:12x4\\^[sheet\\:1x1\\:0,0\\^[colorize\\:#4b5260\\:215)"
-    local center_slot = "(" .. b .. "\\^[resize\\:8x2\\^[sheet\\:1x1\\:0,0\\^[colorize\\:#15171c\\:245)"
-    local roller_hub  = "(" .. b .. "\\^[resize\\:2x2\\^[sheet\\:1x1\\:0,0\\^[colorize\\:#8c96a6\\:235)"
-    local tread_tick  = "(" .. b .. "\\^[resize\\:1x1\\^[sheet\\:1x1\\:0,0\\^[colorize\\:#20232a\\:230)"
-
-    return "[combine:16x16" ..
-        ":2,4="  .. top_edge ..
-        ":1,5="  .. mid_body ..
-        ":2,6="  .. tread_strip ..
-        ":4,7="  .. center_slot ..
-        ":2,7="  .. roller_hub ..
-        ":12,7=" .. roller_hub ..
-        ":3,5="  .. tread_tick ..
-        ":5,5="  .. tread_tick ..
-        ":7,5="  .. tread_tick ..
-        ":9,5="  .. tread_tick ..
-        ":11,5=" .. tread_tick ..
-        ":4,10=" .. tread_tick ..
-        ":6,10=" .. tread_tick ..
-        ":8,10=" .. tread_tick ..
-        ":10,10=".. tread_tick ..
-        ":12,10=".. tread_tick
+    if not rpm or rpm <= 0 then return 0 end
+    return math.min(22.0, math.max(1.2, (rpm / 16.0) * 1.6))
 end
 
 local function is_belt_node(name)
@@ -130,14 +137,9 @@ local function is_idle_belt_name(name)
     return string.find(name, "_idle", 1, true) ~= nil
 end
 
-local function is_reverse_belt_name(name)
-    if not name then return false end
-    return string.find(name, "_rev", 1, true) ~= nil
-end
-
 local orig_is_source_node = kinetica.is_source_node
-function kinetica.is_source_node(name)
-    if orig_is_source_node and orig_is_source_node(name) then
+function kinetica.is_source_node(name, pos)
+    if orig_is_source_node and orig_is_source_node(name, pos) then
         return true
     end
     return is_belt_relay_name(name)
@@ -173,12 +175,19 @@ local function get_item_glide_speed(rpm)
     return math.min(CONFIG.MAX_ITEM_SPEED, math.max(CONFIG.MIN_ITEM_SPEED, spd))
 end
 
-local ALL_SHAPES = {"slope_bot", "slope_top", "slope_mid", "vert", "sideways"}
+local ALL_NON_FLAT_SHAPES = {
+    "sideways_start", "sideways_end", "sideways",
+    "slope_bot", "slope_mid", "slope_top",
+    "vert_bot", "vert_top", "vert",
+    "flat_start", "flat_end",
+}
 
 local function get_belt_shape(node_name, meta)
-    for _, sh in ipairs(ALL_SHAPES) do
-        if string.find(node_name or "", sh, 1, true) then
-            return sh
+    if node_name then
+        for _, sh in ipairs(ALL_NON_FLAT_SHAPES) do
+            if string.find(node_name, "_" .. sh, 1, true) then
+                return sh
+            end
         end
     end
     if meta then
@@ -186,6 +195,18 @@ local function get_belt_shape(node_name, meta)
         if sh ~= "" then return sh end
     end
     return "flat"
+end
+
+local function is_sideways_shape(sh)
+    return sh == "sideways" or sh == "sideways_start" or sh == "sideways_end"
+end
+
+local function is_vert_shape(sh)
+    return sh == "vert" or sh == "vert_bot" or sh == "vert_top"
+end
+
+local function is_slope_shape(sh)
+    return sh == "slope_bot" or sh == "slope_mid" or sh == "slope_top"
 end
 
 local function get_back_dir(param2)
@@ -200,11 +221,34 @@ end
 
 local function get_belt_axle_axis(node_name, param2)
     local shape = get_belt_shape(node_name, nil)
-    if shape == "sideways" then
+    if is_sideways_shape(shape) then
         return {x = 0, y = 1, z = 0}
     end
     local b = get_back_dir(param2)
     return {x = math.abs(b.z), y = 0, z = math.abs(b.x)}
+end
+
+local function axle_to_key(ax)
+    if ax.y ~= 0 then return "Y"
+    elseif ax.x ~= 0 then return "X"
+    else return "Z" end
+end
+
+local function key_to_shaft_mesh(ax_key)
+    if ax_key == "Y" then return CONFIG.SHAFT_MESH_Y
+    elseif ax_key == "X" then return CONFIG.SHAFT_MESH_X
+    else return CONFIG.SHAFT_MESH_Z end
+end
+
+local function compute_pulley_euler(ax_key, angle)
+    local a = CONFIG.INVERT_PULLEY_SPIN and (-angle) or angle
+    if ax_key == "Y" then
+        return {x = 0, y = a, z = 0}
+    elseif ax_key == "X" then
+        return {x = a, y = 0, z = 0}
+    else
+        return {x = 0, y = 0, z = a}
+    end
 end
 
 local function get_belt_axle_dirs(node_name, param2)
@@ -218,7 +262,7 @@ local function get_belt_axle_dirs(node_name, param2)
     end
 end
 
-local function get_travel_sign(param2, spin_dir, node_name)
+local function get_travel_sign(param2, spin_dir)
     if not spin_dir or spin_dir == 0 then
         return 0
     end
@@ -231,8 +275,8 @@ local function get_travel_sign(param2, spin_dir, node_name)
     return sign
 end
 
-local function get_belt_move_dir(param2, spin_dir, node_name)
-    local tsign = get_travel_sign(param2, spin_dir, node_name)
+local function get_belt_move_dir(param2, spin_dir)
+    local tsign = get_travel_sign(param2, spin_dir)
     if tsign == 0 then return {x = 0, y = 0, z = 0}, 0 end
     local f = get_fwd_dir(param2)
     return {x = f.x * tsign, y = 0, z = f.z * tsign}, tsign
@@ -337,8 +381,7 @@ local function get_belt_span_positions(pos, meta)
     return list
 end
 
--- Strict power check with `lit_until` expiration so belts NEVER stay on when power stops!
-local function get_effective_belt_power(bpos, meta, bnode)
+local function get_effective_belt_power(bpos, meta)
     meta = meta or core.get_meta(bpos)
     local now = math.floor(core.get_gametime())
 
@@ -383,40 +426,426 @@ local function get_effective_belt_power(bpos, meta, bnode)
     return false, 0, 0, 0
 end
 
-local function get_belt_surface_y_and_slope(pos, node, wx, wz)
-    local shape = get_belt_shape(node.name, nil)
-    if shape == "sideways" then
-        return nil, 0
+local function get_shaft_axis_vec(param2)
+    if kinetica.abs_axis then
+        return kinetica.abs_axis(param2)
     end
-    if shape == "vert" then
-        local meta = core.get_meta(pos)
-        if meta:get_int("has_end_pos") == 1 then
-            local sx, sz = meta:get_int("start_x"), meta:get_int("start_z")
-            local ex, ez = meta:get_int("end_x"),   meta:get_int("end_z")
-            if sx == ex and sz == ez then
-                return nil, 0
+    local axis_idx = math.floor((param2 or 0) / 4)
+    if axis_idx == 0 or axis_idx == 5 then
+        return {x = 0, y = 1, z = 0}
+    elseif axis_idx == 1 or axis_idx == 2 then
+        return {x = 0, y = 0, z = 1}
+    else
+        return {x = 1, y = 0, z = 0}
+    end
+end
+
+-- ============================================================================
+-- CREATE-STYLE PLACEMENT PREVIEW BOX ENTITIES (IN = CAN PLACE, OUT = NO-GO)
+-- ============================================================================
+local PREVIEW_TILES_IN = {
+    CONFIG.TEX_PREVIEW_IN, CONFIG.TEX_PREVIEW_IN, CONFIG.TEX_PREVIEW_IN,
+    CONFIG.TEX_PREVIEW_IN, CONFIG.TEX_PREVIEW_IN, CONFIG.TEX_PREVIEW_IN,
+}
+local PREVIEW_TILES_OUT = {
+    CONFIG.TEX_PREVIEW_OUT, CONFIG.TEX_PREVIEW_OUT, CONFIG.TEX_PREVIEW_OUT,
+    CONFIG.TEX_PREVIEW_OUT, CONFIG.TEX_PREVIEW_OUT, CONFIG.TEX_PREVIEW_OUT,
+}
+
+core.register_entity(PREVIEW_ENT_NAME, {
+    initial_properties = {
+        physical             = false,
+        collide_with_objects = false,
+        pointable            = false,
+        visual               = "cube",
+        textures             = PREVIEW_TILES_IN,
+        visual_size          = {x = CONFIG.PREVIEW_BOX_SIZE, y = CONFIG.PREVIEW_BOX_SIZE, z = CONFIG.PREVIEW_BOX_SIZE},
+        use_texture_alpha    = true,
+        backface_culling     = false,
+        shaded               = false,
+        glow                 = 12,
+        static_save          = false,
+    },
+    on_activate = function(self)
+        self.object:set_armor_groups({immortal = 1})
+        self._check_acc = 0
+    end,
+    on_step = function(self, dtime)
+        self._check_acc = (self._check_acc or 0) + dtime
+        if self._check_acc < 0.5 then return end
+        self._check_acc = 0
+        local owner = self._owner
+        if not owner or not player_selections[owner] or not core.get_player_by_name(owner) then
+            self.object:remove()
+        end
+    end,
+})
+
+local function clear_belt_preview(pname)
+    local pool = player_previews[pname]
+    if not pool then return end
+    for _, entry in ipairs(pool) do
+        if entry.obj and entry.obj:get_pos() then
+            entry.obj:remove()
+        end
+    end
+    player_previews[pname] = nil
+end
+
+local function get_aimed_target_pos(player, sel_pos, sel_axis)
+    local eye = vector.add(player:get_pos(), {x = 0, y = (player:get_properties().eye_height or 1.47), z = 0})
+    local look = player:get_look_dir()
+    local max_reach = CONFIG.MAX_BELT_LENGTH + CONFIG.PREVIEW_MAX_OVERFLOW_BOXES + 2
+    local ray_end = vector.add(eye, vector.multiply(look, max_reach))
+
+    -- 1) Prefer an actual pointed node along the look ray
+    local ray = core.raycast(eye, ray_end, false, false)
+    for pointed in ray do
+        if pointed.type == "node" and pointed.under then
+            local p = pointed.under
+            if not (p.x == sel_pos.x and p.y == sel_pos.y and p.z == sel_pos.z) then
+                return p
             end
-        else
-            return nil, 0
         end
     end
 
-    local base_top = pos.y + HT + CONFIG.ITEM_SURFACE_OFFSET
-    local f        = get_fwd_dir(node.param2)
-    local u        = (wx - pos.x) * f.x + (wz - pos.z) * f.z
+    -- 2) Otherwise intersect look ray with the plane perpendicular to the shaft axis through sel_pos
+    local denom = look.x * sel_axis.x + look.y * sel_axis.y + look.z * sel_axis.z
+    if math.abs(denom) > 0.08 then
+        local num = (sel_pos.x - eye.x) * sel_axis.x + (sel_pos.y - eye.y) * sel_axis.y + (sel_pos.z - eye.z) * sel_axis.z
+        local t = num / denom
+        if t > 0.5 and t <= max_reach then
+            local hit = vector.add(eye, vector.multiply(look, t))
+            return vector.round(hit)
+        end
+    end
+
+    -- 3) Fallback: project look direction onto the perpendicular plane at 6 blocks out
+    local proj = {
+        x = (sel_axis.x == 0) and look.x or 0,
+        y = (sel_axis.y == 0) and look.y or 0,
+        z = (sel_axis.z == 0) and look.z or 0,
+    }
+    local plen = math.sqrt(proj.x * proj.x + proj.y * proj.y + proj.z * proj.z)
+    if plen > 0.05 then
+        local scale = 6.0 / plen
+        return {
+            x = math.floor(sel_pos.x + proj.x * scale + 0.5),
+            y = math.floor(sel_pos.y + proj.y * scale + 0.5),
+            z = math.floor(sel_pos.z + proj.z * scale + 0.5),
+        }
+    end
+    return nil
+end
+
+local function update_belt_preview_for_player(pname, player, sel)
+    if not CONFIG.ENABLE_PLACEMENT_PREVIEW then return end
+    local sel_pos = sel.pos
+    local ax1     = sel.axis
+    local target  = get_aimed_target_pos(player, sel_pos, ax1)
+    if not target then
+        clear_belt_preview(pname)
+        return
+    end
+
+    local dx  = target.x - sel_pos.x
+    local dy  = target.y - sel_pos.y
+    local dz  = target.z - sel_pos.z
+    local adx = math.abs(dx)
+    local ady = math.abs(dy)
+    local adz = math.abs(dz)
+    local seg_len = math.max(adx, ady, adz)
+
+    if seg_len == 0 then
+        clear_belt_preview(pname)
+        return
+    end
+
+    local max_draw = CONFIG.MAX_BELT_LENGTH + CONFIG.PREVIEW_MAX_OVERFLOW_BOXES
+    local draw_len = math.min(seg_len, max_draw)
+
+    -- Check overall angle validity (perpendicular to shaft, X/Z aligned, 0° / 45° / 90°)
+    local horiz_len   = math.max(adx, adz)
+    local angle_valid = true
+    if (ax1.x ~= 0 and adx ~= 0) or (ax1.y ~= 0 and ady ~= 0) or (ax1.z ~= 0 and adz ~= 0) then
+        angle_valid = false
+    elseif adx > 0 and adz > 0 then
+        angle_valid = false
+    elseif horiz_len > 0 and ady > 0 and ady ~= horiz_len then
+        angle_valid = false
+    end
+
+    -- Build cell list along the ray from step 1 to draw_len
+    local cells = {}
+    local seen  = {}
+    local path_blocked = false
+
+    for i = 1, draw_len do
+        local p = get_interpolated_belt_pos(
+            sel_pos.x, sel_pos.y, sel_pos.z,
+            target.x, target.y, target.z,
+            seg_len, i
+        )
+        local hk = core.hash_node_position(p)
+        if not seen[hk] then
+            seen[hk] = true
+            local cell_ok = angle_valid and (i <= CONFIG.MAX_BELT_LENGTH) and (not path_blocked)
+            if cell_ok then
+                local cnode = core.get_node(p)
+                local cdef  = core.registered_nodes[cnode.name]
+                local is_sh = (kinetica.is_shaft and kinetica.is_shaft(cnode.name))
+                if is_sh then
+                    local cax = get_shaft_axis_vec(cnode.param2)
+                    if cax.x ~= ax1.x or cax.y ~= ax1.y or cax.z ~= ax1.z then
+                        cell_ok = false
+                        path_blocked = true
+                    end
+                elseif cnode.name ~= "air" and not (cdef and cdef.buildable_to) then
+                    cell_ok = false
+                    path_blocked = true
+                end
+            end
+            cells[#cells + 1] = { pos = p, mode = cell_ok and "in" or "out" }
+        end
+    end
+
+    -- Sync entity pool (reuse existing entities to avoid spawn/despawn churn)
+    local pool = player_previews[pname] or {}
+    player_previews[pname] = pool
+
+    for idx, cell in ipairs(cells) do
+        local entry = pool[idx]
+        if entry and entry.obj and entry.obj:get_pos() then
+            local cur_p = entry.obj:get_pos()
+            if math.abs(cur_p.x - cell.pos.x) > 0.01 or
+               math.abs(cur_p.y - cell.pos.y) > 0.01 or
+               math.abs(cur_p.z - cell.pos.z) > 0.01 then
+                entry.obj:set_pos(cell.pos)
+            end
+            if entry.mode ~= cell.mode then
+                entry.mode = cell.mode
+                entry.obj:set_properties({
+                    textures = (cell.mode == "in") and PREVIEW_TILES_IN or PREVIEW_TILES_OUT,
+                })
+            end
+        else
+            local obj = core.add_entity(cell.pos, PREVIEW_ENT_NAME)
+            if obj then
+                local le = obj:get_luaentity()
+                if le then le._owner = pname end
+                if cell.mode == "out" then
+                    obj:set_properties({textures = PREVIEW_TILES_OUT})
+                end
+                pool[idx] = { obj = obj, mode = cell.mode }
+            end
+        end
+    end
+
+    -- Remove excess pooled boxes if line shortened
+    for idx = #pool, #cells + 1, -1 do
+        local entry = pool[idx]
+        if entry and entry.obj and entry.obj:get_pos() then
+            entry.obj:remove()
+        end
+        pool[idx] = nil
+    end
+end
+
+core.register_on_leaveplayer(function(player)
+    if not player then return end
+    local pname = player:get_player_name()
+    player_selections[pname] = nil
+    clear_belt_preview(pname)
+end)
+
+-- ============================================================================
+-- 3D ROTATING PULLEY SHAFT ENTITY ENGINE
+-- ============================================================================
+local function any_player_near_pos(p, max_dist_sq)
+    for _, player in ipairs(core.get_connected_players()) do
+        local pp = player:get_pos()
+        if pp then
+            local dx, dy, dz = pp.x - p.x, pp.y - p.y, pp.z - p.z
+            if (dx * dx + dy * dy + dz * dz) <= max_dist_sq then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function remove_pulley_shaft_entity(pos)
+    local hk = core.hash_node_position(pos)
+    local cached = pulley_entity_by_node[hk]
+    if cached then
+        pulley_entity_by_node[hk] = nil
+        if cached:get_pos() then cached:remove() end
+    end
+    for _, o in ipairs(core.get_objects_inside_radius(pos, 0.45)) do
+        local le = o:get_luaentity()
+        if le and le.name == PULLEY_ENT_NAME then
+            o:remove()
+        end
+    end
+end
+
+local function sync_pulley_shaft_entity(pos, node, rpm, spin_dir)
+    if not CONFIG.USE_3D_PULLEY_SHAFTS then return end
+    node = node or core.get_node(pos)
+    if not is_belt_node(node.name) then
+        remove_pulley_shaft_entity(pos)
+        return
+    end
+
+    local meta = core.get_meta(pos)
+    local has_shaft = (meta:get_int("has_shaft") == 1) and not is_no_shaft_belt_name(node.name)
+    if not has_shaft then
+        remove_pulley_shaft_entity(pos)
+        return
+    end
+
+    local ax_key = axle_to_key(get_belt_axle_axis(node.name, node.param2))
+    local speed = 0
+    if rpm and rpm >= CONFIG.MIN_RPM and spin_dir and spin_dir ~= 0 then
+        speed = calc_rotary_speed(rpm) * (spin_dir == -1 and -1 or 1)
+    end
+
+    local hk = core.hash_node_position(pos)
+    local obj = pulley_entity_by_node[hk]
+    local le  = obj and obj:get_luaentity() or nil
+
+    if le and le.name == PULLEY_ENT_NAME and obj:get_pos() then
+        if le.axis_key ~= ax_key then
+            le.axis_key = ax_key
+            obj:set_properties({
+                mesh     = key_to_shaft_mesh(ax_key),
+                textures = {TEX_SHAFT_3D},
+            })
+        end
+        le.speed = speed
+        return
+    end
+
+    remove_pulley_shaft_entity(pos)
+    local new_obj = core.add_entity(pos, PULLEY_ENT_NAME)
+    if new_obj then
+        local new_le = new_obj:get_luaentity()
+        if new_le then
+            new_le._node_pos = {x = pos.x, y = pos.y, z = pos.z}
+            new_le._node_hk  = hk
+            new_le.axis_key  = ax_key
+            new_le.angle     = 0
+            new_le.speed     = speed
+            new_obj:set_properties({
+                mesh        = key_to_shaft_mesh(ax_key),
+                textures    = {TEX_SHAFT_3D},
+                visual_size = {x = 10, y = 10, z = 10},
+            })
+            new_obj:set_rotation(compute_pulley_euler(ax_key, 0))
+            pulley_entity_by_node[hk] = new_obj
+        end
+    end
+end
+
+core.register_entity(PULLEY_ENT_NAME, {
+    initial_properties = {
+        physical             = false,
+        collide_with_objects = false,
+        pointable            = false,
+        visual               = "mesh",
+        mesh                 = CONFIG.SHAFT_MESH_Z,
+        textures             = {TEX_SHAFT_3D},
+        visual_size          = {x = 10, y = 10, z = 10},
+        backface_culling     = false,
+        static_save          = false,
+        shaded               = true,
+    },
+
+    on_activate = function(self)
+        self.object:set_armor_groups({immortal = 1})
+        self.angle      = 0
+        self.speed      = 0
+        self.axis_key   = "Z"
+        self._step_acc  = 0
+        self._check_acc = 0
+        self._sleeping  = false
+    end,
+
+    on_step = function(self, dtime)
+        self._check_acc = (self._check_acc or 0) + dtime
+        if self._check_acc >= CONFIG.PULLEY_CHECK_INTERVAL then
+            self._check_acc = 0
+            local npos = self._node_pos
+            if not npos then
+                self.object:remove()
+                return
+            end
+            local bnode = core.get_node(npos)
+            local bmeta = core.get_meta(npos)
+            if not is_belt_node(bnode.name) or bmeta:get_int("has_shaft") ~= 1 then
+                if self._node_hk and pulley_entity_by_node[self._node_hk] == self.object then
+                    pulley_entity_by_node[self._node_hk] = nil
+                end
+                self.object:remove()
+                return
+            end
+            local is_active, rpm, spin_dir = get_effective_belt_power(npos, bmeta)
+            self.speed = is_active and (calc_rotary_speed(rpm) * (spin_dir == -1 and -1 or 1)) or 0
+            self._sleeping = not any_player_near_pos(npos, RENDER_DIST_SQ)
+        end
+
+        if self._sleeping or not self.speed or self.speed == 0 then
+            return
+        end
+
+        self._step_acc = (self._step_acc or 0) + dtime
+        if self._step_acc < CONFIG.PULLEY_STEP_INTERVAL then
+            return
+        end
+        local dt = self._step_acc
+        self._step_acc = 0
+
+        self.angle = (self.angle + self.speed * dt) % (math.pi * 2)
+        self.object:set_rotation(compute_pulley_euler(self.axis_key or "Z", self.angle))
+    end,
+})
+
+-- ============================================================================
+-- EXACT 3D SURFACE GEOMETRY & BUTTER-SMOOTH VELOCITY ITEM ENGINE
+-- ============================================================================
+local function get_belt_surface_y_and_slope(pos, node, wx, wz)
+    local shape = get_belt_shape(node.name, nil)
+    if is_sideways_shape(shape) or is_vert_shape(shape) then
+        return nil, 0
+    end
+
+    local f = get_fwd_dir(node.param2)
+    local u = (wx - pos.x) * f.x + (wz - pos.z) * f.z
     if u < -0.5 then u = -0.5 end
     if u >  0.5 then u =  0.5 end
 
-    if shape == "flat" then
-        return base_top, 0
+    local off = CONFIG.ITEM_SURFACE_OFFSET
+
+    if shape == "flat" or shape == "flat_start" or shape == "flat_end" then
+        return pos.y + HT + off, 0
+    elseif shape == "slope_mid" then
+        return pos.y + u + SLOPE_TOP_OFFSET + off, 1.0
     elseif shape == "slope_bot" then
-        return base_top + (u + 0.5) * 0.5, 0.5
-    elseif shape == "slope_mid" or shape == "vert" then
-        return base_top + u, 1.0
+        if u >= -0.35 then
+            return pos.y + u + SLOPE_TOP_OFFSET + off, 1.0
+        else
+            return pos.y + (-0.35) + SLOPE_TOP_OFFSET + off, 0.35
+        end
     elseif shape == "slope_top" then
-        return base_top + (u - 0.5) * 0.5, 0.5
+        if u <= 0.0 then
+            return pos.y + u + SLOPE_TOP_OFFSET + off, 1.0
+        else
+            -- Smoothly level off onto the top cap to feed adjacent flat belts cleanly
+            local top_y = math.min(pos.y + 0.43, pos.y + u + SLOPE_TOP_OFFSET)
+            return top_y + off, (u < 0.15) and 0.45 or 0.0
+        end
     end
-    return base_top, 0
+    return pos.y + HT + off, 0
 end
 
 local function find_supporting_belt(epos, y_min_margin, y_max_margin, preferred_pos)
@@ -481,12 +910,12 @@ end
 local function find_next_belt_ahead(bpos, bnode, move_dir, tsign)
     local shape = get_belt_shape(bnode.name, nil)
     local dy_order
-    if shape ~= "flat" and tsign and tsign > 0 then
-        dy_order = {1, 0, -1, 2, -2}
-    elseif shape ~= "flat" and tsign and tsign < 0 then
-        dy_order = {-1, 0, 1, -2, 2}
+    if is_slope_shape(shape) and tsign and tsign > 0 then
+        dy_order = {1, 0, -1}
+    elseif is_slope_shape(shape) and tsign and tsign < 0 then
+        dy_order = {-1, 0, 1}
     else
-        dy_order = {0, 1, -1, 2, -2}
+        dy_order = {0, 1, -1}
     end
 
     for _, dy in ipairs(dy_order) do
@@ -496,8 +925,11 @@ local function find_next_belt_ahead(bpos, bnode, move_dir, tsign)
             z = bpos.z + move_dir.z,
         }
         local nnode = core.get_node(npos)
-        if is_belt_node(nnode.name) and get_belt_shape(nnode.name, nil) ~= "sideways" then
-            return true, npos, nnode
+        if is_belt_node(nnode.name) then
+            local nsh = get_belt_shape(nnode.name, nil)
+            if not is_sideways_shape(nsh) and not is_vert_shape(nsh) then
+                return true, npos, nnode
+            end
         end
     end
     return false, nil, nil
@@ -541,9 +973,34 @@ local function release_belt_item(obj, luaent, exit_vel)
     end
 end
 
+local function clamp(v, lo, hi)
+    if v < lo then return lo end
+    if v > hi then return hi end
+    return v
+end
+
+local function set_vel_throttled(obj, info, vx, vy, vz)
+    local lv = info.last_vel
+    local eps = CONFIG.VEL_UPDATE_EPS
+    if not lv or math.abs(vx - lv.x) > eps or math.abs(vy - lv.y) > eps or math.abs(vz - lv.z) > eps then
+        obj:set_velocity({x = vx, y = vy, z = vz})
+        info.last_vel = {x = vx, y = vy, z = vz}
+    end
+end
+
+local function set_rot_throttled(obj, info, pitch, yaw)
+    if not obj.set_rotation then return end
+    local lr = info.last_rot
+    local eps = CONFIG.ROT_UPDATE_EPS
+    if not lr or math.abs(pitch - lr.x) > eps or math.abs(yaw - lr.y) > eps then
+        obj:set_rotation({x = pitch, y = yaw, z = 0})
+        info.last_rot = {x = pitch, y = yaw}
+    end
+end
+
 local function step_belt_item(obj, luaent, bpos, bnode, ipos, dtime)
     local meta = core.get_meta(bpos)
-    local is_active, rpm, spin_dir, _ = get_effective_belt_power(bpos, meta, bnode)
+    local is_active, rpm, spin_dir = get_effective_belt_power(bpos, meta)
 
     local surf_y, local_slope = get_belt_surface_y_and_slope(bpos, bnode, ipos.x, ipos.z)
     if not surf_y then return end
@@ -559,47 +1016,48 @@ local function step_belt_item(obj, luaent, bpos, bnode, ipos, dtime)
             collide_with_objects = false,
             automatic_rotate     = CONFIG.LAY_ITEMS_FLAT and 0 or props.automatic_rotate,
         })
+        obj:set_acceleration({x = 0, y = 0, z = 0})
     end
 
     luaent.physical_state = false
     luaent.Moving         = true
     luaent.age            = math.min(luaent.age or 0, 10)
-    obj:set_acceleration({x = 0, y = 0, z = 0})
 
-    local prev_info = active_belt_items[obj]
-    if prev_info and prev_info.last_pos and dtime and dtime > 0 then
-        local drift = vector.distance(ipos, prev_info.last_pos)
-        if drift < 0.35 then
-            ipos = prev_info.last_pos
-        end
+    local info = active_belt_items[obj]
+    if not info then
+        info = {
+            luaent        = luaent,
+            bpos          = {x = bpos.x, y = bpos.y, z = bpos.z},
+            missing_ticks = 0,
+            last_vel      = nil,
+            last_rot      = nil,
+        }
+        active_belt_items[obj] = info
+    else
+        info.luaent        = luaent
+        info.bpos          = {x = bpos.x, y = bpos.y, z = bpos.z}
+        info.missing_ticks = 0
     end
 
-    active_belt_items[obj] = {
-        luaent        = luaent,
-        bpos          = {x = bpos.x, y = bpos.y, z = bpos.z},
-        last_pos      = {x = ipos.x, y = ipos.y, z = ipos.z},
-        missing_ticks = 0,
-    }
-
-    local move_dir, tsign = get_belt_move_dir(bnode.param2, is_active and spin_dir or 0, bnode.name)
+    local move_dir, tsign = get_belt_move_dir(bnode.param2, is_active and spin_dir or 0)
     local orient_dir      = (tsign ~= 0) and move_dir or get_fwd_dir(bnode.param2)
 
-    if CONFIG.LAY_ITEMS_FLAT and obj.set_rotation then
+    if CONFIG.LAY_ITEMS_FLAT then
         local yaw   = math.atan2(-orient_dir.x, orient_dir.z)
         local pitch = math.pi / 2
         if CONFIG.TILT_ITEMS_ON_SLOPE and local_slope ~= 0 then
             local slope_sign = (tsign ~= 0) and tsign or 1
             pitch = (math.pi / 2) - (slope_sign * math.atan(local_slope))
         end
-        obj:set_rotation({x = pitch, y = yaw, z = 0})
+        set_rot_throttled(obj, info, pitch, yaw)
     end
 
     if not is_active or tsign == 0 then
-        obj:set_velocity({x = 0, y = 0, z = 0})
-        local rest_pos = {x = ipos.x, y = surf_y, z = ipos.z}
-        active_belt_items[obj].last_pos = rest_pos
-        if math.abs(ipos.y - surf_y) > 0.01 then
-            obj:set_pos(rest_pos)
+        local y_err = surf_y - ipos.y
+        if math.abs(y_err) > 0.015 then
+            set_vel_throttled(obj, info, 0, clamp(y_err * CONFIG.SURFACE_SNAP_STRENGTH, -4.0, 4.0), 0)
+        else
+            set_vel_throttled(obj, info, 0, 0, 0)
         end
         return
     end
@@ -608,9 +1066,9 @@ local function step_belt_item(obj, luaent, bpos, bnode, ipos, dtime)
     local f     = get_fwd_dir(bnode.param2)
     local u     = (ipos.x - bpos.x) * move_dir.x + (ipos.z - bpos.z) * move_dir.z
 
-    local has_next, next_pos, next_node = find_next_belt_ahead(bpos, bnode, move_dir, tsign)
+    local has_next, _, _ = find_next_belt_ahead(bpos, bnode, move_dir, tsign)
 
-    if u > 0.32 and not has_next and local_slope == 0 then
+    if u > 0.30 and not has_next and local_slope == 0 then
         local ahead_pos = {
             x = bpos.x + move_dir.x,
             y = bpos.y,
@@ -627,60 +1085,34 @@ local function step_belt_item(obj, luaent, bpos, bnode, ipos, dtime)
             end
         elseif not is_item_receiver_ahead(ahead_node.name) and
                not is_belt_node(ahead_node.name) then
-            local stop_pos = {x = ipos.x, y = surf_y, z = ipos.z}
-            active_belt_items[obj].last_pos = stop_pos
-            obj:set_velocity({x = 0, y = 0, z = 0})
-            obj:set_pos(stop_pos)
+            local y_err = surf_y - ipos.y
+            local vy = (math.abs(y_err) > 0.015) and clamp(y_err * CONFIG.SURFACE_SNAP_STRENGTH, -3.0, 3.0) or 0
+            set_vel_throttled(obj, info, 0, vy, 0)
             return
         end
     end
 
-    local dt = math.min(0.10, math.max(0.0, dtime or 0))
-    local nx = ipos.x
-    local nz = ipos.z
-    local vx, vz
-
+    local vx, vz, lat_err
     if f.x ~= 0 then
+        lat_err = bpos.z - ipos.z
         vx = move_dir.x * speed
-        vz = (bpos.z - ipos.z) * CONFIG.CENTER_PULL_STRENGTH
-        if dt > 0 then
-            nx = ipos.x + vx * dt
-            nz = ipos.z + (bpos.z - ipos.z) * math.min(1.0, dt * CONFIG.CENTER_PULL_STRENGTH)
-        end
+        vz = clamp(lat_err * CONFIG.CENTER_PULL_STRENGTH, -4.5, 4.5)
     else
+        lat_err = bpos.x - ipos.x
         vz = move_dir.z * speed
-        vx = (bpos.x - ipos.x) * CONFIG.CENTER_PULL_STRENGTH
-        if dt > 0 then
-            nz = ipos.z + vz * dt
-            nx = ipos.x + (bpos.x - ipos.x) * math.min(1.0, dt * CONFIG.CENTER_PULL_STRENGTH)
-        end
+        vx = clamp(lat_err * CONFIG.CENTER_PULL_STRENGTH, -4.5, 4.5)
     end
 
-    local target_bpos  = bpos
-    local target_bnode = bnode
-    local crossed_seam = (math.abs(nx - bpos.x) > 0.50 or math.abs(nz - bpos.z) > 0.50)
+    local y_err    = surf_y - ipos.y
+    local slope_vy = (local_slope ~= 0) and (tsign * speed * local_slope) or 0
+    local vy       = slope_vy + clamp(y_err * CONFIG.SURFACE_SNAP_STRENGTH, -6.5, 6.5)
 
-    if crossed_seam and has_next and next_pos and next_node then
-        target_bpos  = next_pos
-        target_bnode = next_node
-        active_belt_items[obj].bpos = {x = next_pos.x, y = next_pos.y, z = next_pos.z}
+    if math.abs(y_err) > CONFIG.MAX_SNAP_TELEPORT_DIST then
+        obj:set_pos({x = ipos.x, y = surf_y, z = ipos.z})
+        vy = slope_vy
     end
 
-    local target_surf_y, target_slope = get_belt_surface_y_and_slope(target_bpos, target_bnode, nx, nz)
-    target_surf_y = target_surf_y or surf_y
-    target_slope  = target_slope  or local_slope
-
-    local slope_vy = (target_slope ~= 0) and (tsign * speed * target_slope) or 0
-    local new_pos  = {x = nx, y = target_surf_y, z = nz}
-    active_belt_items[obj].last_pos = new_pos
-
-    if dt > 0 then
-        obj:set_pos(new_pos)
-    elseif math.abs(ipos.y - target_surf_y) > 0.02 then
-        obj:set_pos({x = ipos.x, y = target_surf_y, z = ipos.z})
-    end
-
-    obj:set_velocity({x = vx, y = slope_vy, z = vz})
+    set_vel_throttled(obj, info, vx, vy, vz)
 end
 
 local function is_movable_living_entity(obj)
@@ -698,6 +1130,9 @@ local function is_movable_living_entity(obj)
     local luaent = obj:get_luaentity()
     if not luaent then return false, false end
     if luaent.name == "__builtin:item" or
+       luaent.name == PULLEY_ENT_NAME or
+       luaent.name == PREVIEW_ENT_NAME or
+       luaent.name == "kinetica:shaft_rotor" or
        luaent.name == "kinetica:water_wheel_big_mesh" or
        luaent.name == "kinetica:depot_item_visual" or
        luaent.name == "kinetica:mechanical_saw_blade" then
@@ -711,12 +1146,12 @@ local function is_movable_living_entity(obj)
     return false, false
 end
 
-local function apply_belt_motion_to_living(obj, is_player, bpos, bnode, epos, dtime)
+local function apply_belt_motion_to_living(obj, is_player, bpos, bnode, epos)
     local meta = core.get_meta(bpos)
-    local is_active, rpm, spin_dir, _ = get_effective_belt_power(bpos, meta, bnode)
+    local is_active, rpm, spin_dir = get_effective_belt_power(bpos, meta)
     if not is_active then return end
 
-    local move_dir, tsign = get_belt_move_dir(bnode.param2, spin_dir, bnode.name)
+    local move_dir, tsign = get_belt_move_dir(bnode.param2, spin_dir)
     if tsign == 0 then return end
 
     local surf_y, local_slope = get_belt_surface_y_and_slope(bpos, bnode, epos.x, epos.z)
@@ -767,7 +1202,7 @@ end
 
 local function scan_and_move_entities_on_belt(pos, node)
     local shape = get_belt_shape(node.name, nil)
-    if shape == "sideways" then return end
+    if is_sideways_shape(shape) or is_vert_shape(shape) then return end
 
     local scan_center = {x = pos.x, y = pos.y + 0.35, z = pos.z}
     local objs = core.get_objects_inside_radius(scan_center, 1.45)
@@ -790,7 +1225,7 @@ local function scan_and_move_entities_on_belt(pos, node)
                     if math.abs(epos.x - pos.x) <= 0.65 and
                        math.abs(epos.z - pos.z) <= 0.65 and
                        epos.y >= (pos.y - 0.90) and epos.y <= (pos.y + 1.35) then
-                        apply_belt_motion_to_living(obj, false, pos, node, epos, 0.08)
+                        apply_belt_motion_to_living(obj, false, pos, node, epos)
                     end
                 end
             end
@@ -848,8 +1283,9 @@ local function spawn_belt_particles(pos, mode)
     end
 end
 
-local scan_accum  = 0
-local pulse_accum = 0
+local scan_accum    = 0
+local pulse_accum   = 0
+local preview_accum = 0
 core.register_globalstep(function(dtime)
     if next(active_belt_items) then
         for obj, info in pairs(active_belt_items) do
@@ -858,14 +1294,13 @@ core.register_globalstep(function(dtime)
             if not ipos or not luaent or luaent._kinetica_vacuumed then
                 active_belt_items[obj] = nil
             else
-                local search_pos = info.last_pos or ipos
                 local bpos, bnode, _, _ = find_supporting_belt(
-                    search_pos, -1.10, 1.35, info.bpos
+                    ipos, -1.10, 1.35, info.bpos
                 )
                 if bpos and bnode then
                     info.bpos          = {x = bpos.x, y = bpos.y, z = bpos.z}
                     info.missing_ticks = 0
-                    step_belt_item(obj, luaent, bpos, bnode, search_pos, dtime)
+                    step_belt_item(obj, luaent, bpos, bnode, ipos, dtime)
                 elseif (info.missing_ticks or 0) < 4 then
                     info.missing_ticks = (info.missing_ticks or 0) + 1
                 else
@@ -893,20 +1328,34 @@ core.register_globalstep(function(dtime)
         end
     end
 
-    pulse_accum = pulse_accum + dtime
-    if pulse_accum >= 0.45 then
-        pulse_accum = 0
-        for pname, sel in pairs(player_selections) do
-            local p = core.get_player_by_name(pname)
-            if p and sel and sel.pos then
-                local wstack = p:get_wielded_item()
-                if wstack and wstack:get_name() == BELT_ITEM then
-                    spawn_belt_particles(sel.pos, "pulse")
+    if next(player_selections) then
+        preview_accum = preview_accum + dtime
+        if preview_accum >= CONFIG.PREVIEW_UPDATE_INTERVAL then
+            preview_accum = 0
+            for pname, sel in pairs(player_selections) do
+                local p = core.get_player_by_name(pname)
+                if p and sel and sel.pos then
+                    local wstack = p:get_wielded_item()
+                    if wstack and wstack:get_name() == BELT_ITEM then
+                        update_belt_preview_for_player(pname, p, sel)
+                    else
+                        player_selections[pname] = nil
+                        clear_belt_preview(pname)
+                    end
                 else
                     player_selections[pname] = nil
+                    clear_belt_preview(pname)
                 end
-            else
-                player_selections[pname] = nil
+            end
+        end
+
+        pulse_accum = pulse_accum + dtime
+        if pulse_accum >= 0.45 then
+            pulse_accum = 0
+            for pname, sel in pairs(player_selections) do
+                if sel and sel.pos then
+                    spawn_belt_particles(sel.pos, "pulse")
+                end
             end
         end
     end
@@ -918,7 +1367,7 @@ core.register_globalstep(function(dtime)
                 if ppos then
                     local bpos, bnode, _, _ = find_supporting_belt(ppos, -0.95, 0.95)
                     if bpos and bnode then
-                        apply_belt_motion_to_living(player, true, bpos, bnode, ppos, dtime)
+                        apply_belt_motion_to_living(player, true, bpos, bnode, ppos)
                     end
                 end
             end
@@ -926,6 +1375,9 @@ core.register_globalstep(function(dtime)
     end
 end)
 
+-- ============================================================================
+-- KINETIC NETWORK, RELAY POWER & TELEMETRY
+-- ============================================================================
 local ALL_6_DIRS = {
     {x =  1, y =  0, z =  0},
     {x = -1, y =  0, z =  0},
@@ -936,12 +1388,12 @@ local ALL_6_DIRS = {
 }
 
 local function format_belt_mode_label(shape)
-    if shape == "vert" then
+    if is_vert_shape(shape) then
         return "90° Vertical"
-    elseif shape == "sideways" then
+    elseif is_sideways_shape(shape) then
         return "Sideways Vertical-Shaft"
-    elseif shape ~= "flat" then
-        return "Sloped Slide"
+    elseif is_slope_shape(shape) then
+        return "45° Sloped"
     end
     return "Flat"
 end
@@ -954,7 +1406,7 @@ local function format_belt_glasses_info(pos, node)
     local is_relay  = (meta:get_int("source_active") == 1)
     local seg_len   = meta:get_int("seg_len")
     local b_idx     = meta:get_int("belt_index")
-    local is_active, rpm, _, supply_ku = get_effective_belt_power(pos, meta, node)
+    local is_active, rpm, _, supply_ku = get_effective_belt_power(pos, meta)
     local avail_ku  = meta:get_int("rotational_power")
     local demand_ku = meta:get_int("machine_demand_ku")
     if demand_ku <= 0 then demand_ku = get_belt_span_demand_ku(rpm) end
@@ -987,11 +1439,14 @@ local function update_single_belt_visual_and_timer(bpos, bnode, rpm, spin_dir, i
 
     if bnode.name ~= target then
         core.swap_node(bpos, {name = target, param2 = bnode.param2})
+        bnode = {name = target, param2 = bnode.param2}
     end
+
+    sync_pulley_shaft_entity(bpos, bnode, rpm, spin_dir)
 
     local hkey = core.hash_node_position(bpos)
     if rpm and rpm >= CONFIG.MIN_RPM and spin_dir ~= 0 then
-        if shape ~= "sideways" then
+        if not is_sideways_shape(shape) and not is_vert_shape(shape) then
             active_conveyor_nodes[hkey] = {pos = {x = bpos.x, y = bpos.y, z = bpos.z}}
         end
         local timer = core.get_node_timer(bpos)
@@ -1030,7 +1485,7 @@ local function get_connected_axle_neighbors(bpos, bnode)
                    math.abs(rev.z) == math.abs(sc_in.z) then
                     neighbors[#neighbors + 1] = {pos = npos, node = nnode}
                 end
-            elseif not kinetica.has_axle_port or kinetica.has_axle_port(nnode, rev) then
+            elseif not kinetica.has_axle_port or kinetica.has_axle_port(nnode, rev, npos) then
                 neighbors[#neighbors + 1] = {pos = npos, node = nnode}
             end
         end
@@ -1038,18 +1493,27 @@ local function get_connected_axle_neighbors(bpos, bnode)
     return neighbors
 end
 
+-- Recognizes ALL real generators (Water Wheel, Turbine, Steam Engine, Windmill, Creative Motor, Speed Controller, etc.)
 local function is_real_generator_node(pos, node)
-    if (kinetica.is_water_wheel and kinetica.is_water_wheel(node.name)) or
-       (kinetica.is_turbine and kinetica.is_turbine(node.name)) or
-       (orig_is_source_node and orig_is_source_node(node.name) and not is_belt_node(node.name)) then
-        local smeta = core.get_meta(pos)
-        if smeta:get_int("source_active") == 1 and smeta:get_int("source_ku") > 0 then
+    if not node or not node.name or is_belt_node(node.name) then
+        return false
+    end
+    local smeta = core.get_meta(pos)
+    if smeta:get_int("source_active") == 1 and
+       (smeta:get_int("source_ku") > 0 or smeta:get_float("source_rpm") > 0) then
+        return true
+    end
+    if kinetica.is_speed_controller and kinetica.is_speed_controller(node.name) then
+        if smeta:get_int("sc_out_active") == 1 and smeta:get_int("sc_out_ku") > 0 then
             return true
         end
     end
-    if kinetica.is_speed_controller and kinetica.is_speed_controller(node.name) then
-        local smeta = core.get_meta(pos)
-        if smeta:get_int("sc_out_active") == 1 and smeta:get_int("sc_out_ku") > 0 then
+    if core.get_item_group(node.name, "rotational_source") > 0 or
+       (kinetica.is_source_node and kinetica.is_source_node(node.name, pos)) then
+        if smeta:get_int("source_active") == 1 or
+           smeta:get_int("source_ku") > 0 or
+           smeta:get_float("source_rpm") > 0 or
+           smeta:get_float("rpm") > 0 then
             return true
         end
     end
@@ -1119,7 +1583,7 @@ local function pulley_reaches_real_generator(pulley_pos, pulley_node, own_span_h
                         local is_coup = false
                         if kinetica.api and kinetica.api.network.are_coupled then
                             is_coup = kinetica.api.network.are_coupled(cur.node, nnode, d, cur.pos, npos)
-                        else
+                        elseif kinetica.are_nodes_coupled then
                             is_coup = kinetica.are_nodes_coupled(cur.node, nnode, d, cur.pos, npos)
                         end
                         if is_coup then
@@ -1151,30 +1615,17 @@ local function span_has_live_generator_input(span)
 end
 
 local function get_single_node_machine_demand(pos, node, rpm)
-    if not node or not node.name or is_belt_node(node.name) then
-        return 0
-    end
-    if kinetica.is_shaft and kinetica.is_shaft(node.name) then
-        return 0
-    end
+    if not node or not node.name or is_belt_node(node.name) then return 0 end
+    if kinetica.is_shaft and kinetica.is_shaft(node.name) then return 0 end
     if (kinetica.is_water_wheel and kinetica.is_water_wheel(node.name)) or
        (kinetica.is_turbine and kinetica.is_turbine(node.name)) then
         return 0
     end
-
-    if kinetica.is_gearbox and kinetica.is_gearbox(node.name) then
-        return 1
-    end
-    if kinetica.is_chain_drive and kinetica.is_chain_drive(node.name) then
-        return 1
-    end
+    if kinetica.is_gearbox and kinetica.is_gearbox(node.name) then return 1 end
+    if kinetica.is_chain_drive and kinetica.is_chain_drive(node.name) then return 1 end
     if kinetica.is_mechanical_piston and kinetica.is_mechanical_piston(node.name) then
-        if kinetica.get_piston_demand_ku then
-            return kinetica.get_piston_demand_ku(rpm)
-        end
-        return 32
+        return kinetica.get_piston_demand_ku and kinetica.get_piston_demand_ku(rpm) or 32
     end
-
     if kinetica.get_machine_demand_ku then
         local d = kinetica.get_machine_demand_ku(rpm, pos, node)
         if type(d) == "number" then return math.max(0, d) end
@@ -1192,21 +1643,9 @@ local function get_single_node_machine_demand(pos, node, rpm)
             end
         end
     end
-    if type(kinetica.machines) == "table" then
-        for prefix, mdef in pairs(kinetica.machines) do
-            if node.name == prefix or string.sub(node.name, 1, #prefix + 1) == (prefix .. "_") then
-                if mdef and mdef.get_demand_ku then
-                    return math.max(0, mdef.get_demand_ku(rpm, pos, node) or 0)
-                end
-            end
-        end
-    end
-
     local meta = core.get_meta(pos)
     local md   = meta:get_int("machine_demand_ku")
-    if md > 0 then
-        return md
-    end
+    if md > 0 then return md end
     return 0
 end
 
@@ -1264,7 +1703,7 @@ local function compute_relay_pulley_downstream_demand_ku(pulley_pos, pulley_node
                             local is_coup = false
                             if kinetica.api and kinetica.api.network.are_coupled then
                                 is_coup = kinetica.api.network.are_coupled(cur.node, nnode, d, cur.pos, npos)
-                            else
+                            elseif kinetica.are_nodes_coupled then
                                 is_coup = kinetica.are_nodes_coupled(cur.node, nnode, d, cur.pos, npos)
                             end
                             if is_coup then
@@ -1360,7 +1799,6 @@ local function set_belt_idle(pos, node, reason_text)
     in_set_belt_idle = true
     active_belt_spans[span_key] = nil
 
-    -- Track ONLY pulleys that were actively acting as virtual relay sources before this call
     local active_relay_pulleys = {}
     for _, bpos in ipairs(span) do
         local bnode = core.get_node(bpos)
@@ -1383,8 +1821,10 @@ local function set_belt_idle(pos, node, reason_text)
             local target    = get_target_belt_node_name(shape, has_shaft, false, 0, bnode.param2, 0)
             if bnode.name ~= target then
                 core.swap_node(bpos, {name = target, param2 = bnode.param2})
+                bnode = {name = target, param2 = bnode.param2}
             end
             active_conveyor_nodes[core.hash_node_position(bpos)] = nil
+            sync_pulley_shaft_entity(bpos, bnode, 0, 0)
 
             bmeta:set_float("rpm", 0)
             bmeta:set_int("spin_dir", 0)
@@ -1403,11 +1843,10 @@ local function set_belt_idle(pos, node, reason_text)
                     mode_lbl, shaft_lbl, CONFIG.MIN_RPM
                 ))
             end
-            bmeta:set_string("glasses_info", format_belt_glasses_info(bpos, core.get_node(bpos)))
+            bmeta:set_string("glasses_info", format_belt_glasses_info(bpos, bnode))
         end
     end
 
-    -- Only notify downstream neighbors if a relay pulley actually turned off AND we aren't already in a solver reason callback
     if #active_relay_pulleys > 0 and not reason_text then
         belt_relay_depth = belt_relay_depth + 1
         for _, rp in ipairs(active_relay_pulleys) do
@@ -1609,19 +2048,12 @@ local function belt_timer(pos, elapsed)
     local node = core.get_node(pos)
     local span = get_belt_span_positions(pos, meta)
 
-    -- Immediately shut down the belt if its generator connection was severed!
     if not span_has_live_generator_input(span) then
         set_belt_idle(pos, node, "Mechanical Belt: Idle")
         return false
     end
 
-    local do_update = false
-    if kinetica.api and kinetica.api.network.update then
-        do_update = true
-    elseif kinetica.update_network then
-        do_update = true
-    end
-
+    local do_update = (kinetica.api and kinetica.api.network.update ~= nil) or (kinetica.update_network ~= nil)
     if do_update then
         if now >= meta:get_int("lit_until") then
             refresh_entire_belt_span(pos)
@@ -1638,7 +2070,7 @@ local function belt_timer(pos, elapsed)
         end
     end
 
-    local is_active, rpm, spin_dir, _ = get_effective_belt_power(pos, meta, node)
+    local is_active, rpm, spin_dir = get_effective_belt_power(pos, meta)
     if not is_active then
         set_belt_idle(pos, node, "Mechanical Belt: Idle")
         return false
@@ -1683,7 +2115,7 @@ if kinetica.register_kinetic_machine then
             end
             return get_belt_span_total_demand_ku(pos, rpm)
         end,
-        has_axle_port   = function(node, d)
+        has_axle_port   = function(node, d, pos)
             if is_no_shaft_belt_name(node.name) then
                 return false
             end
@@ -1697,85 +2129,65 @@ if kinetica.register_kinetic_machine then
     })
 end
 
-local function build_16slice_slope_nodebox(y_start, y_end)
-    local half_t = HT or (4 / 16)
+-- ============================================================================
+-- 3D MESH COLLISION/SELECTION BOXES & 8-FRAME ANIMATED TILES
+-- ============================================================================
+local function build_slope_collision_box(y_start, y_end)
     local boxes  = {}
-    local slices = 16
+    local slices = 8
     for s = 0, slices - 1 do
         local z1 = -0.5 + (s / slices)
         local z2 = -0.5 + ((s + 1) / slices)
-        local z_mid = (z1 + z2) * 0.5
-        local t = 0.5 - z_mid
-        local y_center = y_start + (y_end - y_start) * t
-        boxes[#boxes + 1] = {-0.5, y_center - half_t, z1, 0.5, y_center + half_t, z2}
+        local t  = 0.5 - ((z1 + z2) * 0.5)
+        local yc = y_start + (y_end - y_start) * t
+        boxes[#boxes + 1] = {-HW, yc - HT, z1, HW, yc + HT, z2}
     end
-    return {
-        type  = "fixed",
-        fixed = boxes,
-    }
+    return { type = "fixed", fixed = boxes }
 end
 
-local FLAT_BOX = {
-    type  = "fixed",
-    fixed = {
-        {-8/16, -HT, -8/16, 8/16, HT, 8/16},
-    },
+local FLAT_BOX      = { type = "fixed", fixed = {{-HW, -HT, -0.5, HW, HT, 0.5}} }
+local VERT_BOX      = { type = "fixed", fixed = {{-HW, -0.5, -HT, HW, 0.5, HT}} }
+local SIDE_BOX      = { type = "fixed", fixed = {{-HT, -HW, -0.5, HT, HW, 0.5}} }
+local SLOPE_BOT_COL = build_slope_collision_box( 0.0,  0.5)
+local SLOPE_MID_COL = build_slope_collision_box(-0.5,  0.5)
+local SLOPE_TOP_COL = build_slope_collision_box(-0.5,  0.0)
+local SLOPE_SEL_BOX = { type = "fixed", fixed = {{-HW, -0.5, -0.5, HW, 0.5, 0.5}} }
+
+local SHAPE_DEF = {
+    flat           = { mesh = "kinetica_belt_flat_mid.obj",       sel = FLAT_BOX,      col = FLAT_BOX },
+    flat_start     = { mesh = "kinetica_belt_flat_start.obj",     sel = FLAT_BOX,      col = FLAT_BOX },
+    flat_end       = { mesh = "kinetica_belt_flat_end.obj",       sel = FLAT_BOX,      col = FLAT_BOX },
+    slope_bot      = { mesh = "kinetica_belt_slope_bot.obj",      sel = SLOPE_SEL_BOX, col = SLOPE_BOT_COL },
+    slope_mid      = { mesh = "kinetica_belt_slope_mid.obj",      sel = SLOPE_SEL_BOX, col = SLOPE_MID_COL },
+    slope_top      = { mesh = "kinetica_belt_slope_top.obj",      sel = SLOPE_SEL_BOX, col = SLOPE_TOP_COL },
+    vert           = { mesh = "kinetica_belt_vert_mid.obj",       sel = VERT_BOX,      col = VERT_BOX },
+    vert_bot       = { mesh = "kinetica_belt_vert_bot.obj",       sel = VERT_BOX,      col = VERT_BOX },
+    vert_top       = { mesh = "kinetica_belt_vert_top.obj",       sel = VERT_BOX,      col = VERT_BOX },
+    sideways       = { mesh = "kinetica_belt_sideways_mid.obj",   sel = SIDE_BOX,      col = SIDE_BOX },
+    sideways_start = { mesh = "kinetica_belt_sideways_start.obj", sel = SIDE_BOX,      col = SIDE_BOX },
+    sideways_end   = { mesh = "kinetica_belt_sideways_end.obj",   sel = SIDE_BOX,      col = SIDE_BOX },
 }
 
-local VERT_BOX = {
-    type  = "fixed",
-    fixed = {
-        {-8/16, -8/16, -HT, 8/16, 8/16, HT},
-    },
-}
+local TREAD_IDLE_TEX = CONFIG.TEX_BELT_TOP .. "^[sheet:1x" .. CONFIG.TREAD_FRAMES .. ":0,0"
 
-local SIDEWAYS_BOX = {
-    type  = "fixed",
-    fixed = {
-        {-HT, -8/16, -8/16, HT, 8/16, 8/16},
-    },
-}
-
-local SLOPE_BOT_BOX = build_16slice_slope_nodebox( 0.0,  0.5)
-local SLOPE_MID_BOX = build_16slice_slope_nodebox(-0.5,  0.5)
-local SLOPE_TOP_BOX = build_16slice_slope_nodebox(-0.5,  0.0)
-
-local SHAPE_GEOM = {
-    flat      = {box = FLAT_BOX,      col = FLAT_BOX},
-    slope_bot = {box = SLOPE_BOT_BOX, col = SLOPE_BOT_BOX},
-    slope_mid = {box = SLOPE_MID_BOX, col = SLOPE_MID_BOX},
-    slope_top = {box = SLOPE_TOP_BOX, col = SLOPE_TOP_BOX},
-    vert      = {box = VERT_BOX,      col = VERT_BOX},
-    sideways  = {box = SIDEWAYS_BOX,  col = SIDEWAYS_BOX},
-}
-
--- =========================================================
--- FIXED BIDIRECTIONAL BELT TOP & SIDE ANIMATION BUILDERS
--- =========================================================
-local top_idle            = CONFIG.TEX_BELT_TOP .. "^[sheet:1x4:0,0"
-local side_with_shaft     = "[combine:16x16:0,0=" .. CONFIG.TEX_BELT_SIDE .. ":0,0=" .. CONFIG.TEX_SHAFT_OVERLAY
-local side_with_shaft_r90 = "[combine:16x16:0,0=(" .. CONFIG.TEX_BELT_SIDE .. "\\^[transformR90):0,0=" .. CONFIG.TEX_SHAFT_OVERLAY
-local side_no_shaft       = CONFIG.TEX_BELT_SIDE
-local side_no_shaft_r90   = CONFIG.TEX_BELT_SIDE .. "^[transformR90"
-
-local function make_belt_top_anim(reverse_scroll, anim_length, extra_transform)
-    extra_transform = extra_transform or ""
+local function make_belt_tread_anim(reverse_scroll, anim_length)
     if CONFIG.INVERT_TOP_TEX_SCROLL then
         reverse_scroll = not reverse_scroll
     end
 
     local top = CONFIG.TEX_BELT_TOP
+    local nf  = CONFIG.TREAD_FRAMES
     local final_tex
 
     if not reverse_scroll then
-        final_tex = top .. extra_transform
+        final_tex = top
     else
-        final_tex = "[combine:16x64" ..
-            ":0,0=("  .. top .. "\\^[sheet\\:1x4\\:0,0)" ..
-            ":0,16=(" .. top .. "\\^[sheet\\:1x4\\:0,3)" ..
-            ":0,32=(" .. top .. "\\^[sheet\\:1x4\\:0,2)" ..
-            ":0,48=(" .. top .. "\\^[sheet\\:1x4\\:0,1)" ..
-            extra_transform
+        local parts = {"[combine:16x" .. tostring(16 * nf)}
+        for i = 0, nf - 1 do
+            local src_idx = (nf - i) % nf
+            parts[#parts + 1] = string.format(":0,%d=(%s\\^[sheet\\:1x%d\\:0,%d)", i * 16, top, nf, src_idx)
+        end
+        final_tex = table.concat(parts)
     end
 
     return {
@@ -1789,109 +2201,19 @@ local function make_belt_top_anim(reverse_scroll, anim_length, extra_transform)
     }
 end
 
-local function make_belt_side_anim(reverse_spin, anim_length, rotate_bg_90)
-    local bg = rotate_bg_90 and ("(" .. CONFIG.TEX_BELT_SIDE .. "\\^[transformR90)") or CONFIG.TEX_BELT_SIDE
-    local ov = CONFIG.TEX_SHAFT_OVERLAY
-
-    local tex = "[combine:16x64" ..
-        ":0,0="  .. bg ..
-        ":0,16=" .. bg ..
-        ":0,32=" .. bg ..
-        ":0,48=" .. bg
-
-    if reverse_spin then
-        tex = tex ..
-            ":0,0=("  .. ov .. "\\^[sheet\\:1x4\\:0,0)" ..
-            ":0,16=(" .. ov .. "\\^[sheet\\:1x4\\:0,3)" ..
-            ":0,32=(" .. ov .. "\\^[sheet\\:1x4\\:0,2)" ..
-            ":0,48=(" .. ov .. "\\^[sheet\\:1x4\\:0,1)"
-    else
-        tex = tex .. ":0,0=" .. ov
-    end
-
-    return {
-        name = tex,
-        animation = {
-            type     = "vertical_frames",
-            aspect_w = 16,
-            aspect_h = 16,
-            length   = anim_length,
-        },
-    }
-end
-
-local function build_belt_tiles(shape, is_idle, is_reverse_travel, anim_len, has_shaft)
-    if shape == "sideways" then
-        if is_idle then
-            local shaft_face = has_shaft and side_with_shaft_r90 or side_no_shaft_r90
-            local tread_idle = top_idle .. "^[transformR90"
-            return {
-                shaft_face,
-                shaft_face,
-                tread_idle,
-                tread_idle,
-                tread_idle,
-                tread_idle,
-            }
-        end
-
-        local top_shaft  = has_shaft and make_belt_side_anim(is_reverse_travel,     anim_len, true) or side_no_shaft_r90
-        local bot_shaft  = has_shaft and make_belt_side_anim(not is_reverse_travel, anim_len, true) or side_no_shaft_r90
-        local right_anim = make_belt_top_anim(is_reverse_travel,     anim_len, "^[transformR90")
-        local left_anim  = make_belt_top_anim(not is_reverse_travel, anim_len, "^[transformR90")
-        local back_anim  = make_belt_top_anim(not is_reverse_travel, anim_len, "^[transformR90")
-        local front_anim = make_belt_top_anim(is_reverse_travel,     anim_len, "^[transformR90")
-
-        return {
-            top_shaft,
-            bot_shaft,
-            right_anim,
-            left_anim,
-            back_anim,
-            front_anim,
-        }
-    end
-
-    local rot_side_bg = (shape == "vert")
+local function build_mesh_belt_tiles(is_idle, is_reverse_travel, anim_len)
     if is_idle then
-        local side_tex
-        if rot_side_bg then
-            side_tex = has_shaft and side_with_shaft_r90 or side_no_shaft_r90
-        else
-            side_tex = has_shaft and side_with_shaft or side_no_shaft
-        end
-        return {
-            top_idle,
-            top_idle,
-            side_tex,
-            side_tex,
-            top_idle .. "^[transformR180",
-            top_idle,
-        }
+        return { TREAD_IDLE_TEX, CONFIG.TEX_BELT_SIDE }
     end
-
-    -- Top (+Y) scrolls in the direction items move; Bottom (-Y) return loop scrolls opposite!
-    -- Right (+X) and Left (-X) shaft overlays spin in opposite local views to match the axle!
-    local idle_side_no_shaft = rot_side_bg and side_no_shaft_r90 or side_no_shaft
-    local top_anim   = make_belt_top_anim(is_reverse_travel,     anim_len, "")
-    local bot_anim   = make_belt_top_anim(not is_reverse_travel, anim_len, "")
-    local right_anim = has_shaft and make_belt_side_anim(is_reverse_travel,     anim_len, rot_side_bg) or idle_side_no_shaft
-    local left_anim  = has_shaft and make_belt_side_anim(not is_reverse_travel, anim_len, rot_side_bg) or idle_side_no_shaft
-    local back_anim  = make_belt_top_anim(is_reverse_travel,     anim_len, "^[transformR180")
-    local front_anim = make_belt_top_anim(is_reverse_travel,     anim_len, "")
-
-    return {
-        top_anim,
-        bot_anim,
-        right_anim,
-        left_anim,
-        back_anim,
-        front_anim,
-    }
+    return { make_belt_tread_anim(is_reverse_travel, anim_len), CONFIG.TEX_BELT_SIDE }
 end
 
+-- ============================================================================
+-- INTERACTION: DIGGING, SHAFT INSERT/REMOVE, ITEM PLACE/PICKUP
+-- ============================================================================
 local function on_belt_after_dig(pos, oldnode, oldmetadata, digger)
     active_conveyor_nodes[core.hash_node_position(pos)] = nil
+    remove_pulley_shaft_entity(pos)
     if is_dismantling_belt then return end
 
     local fields      = oldmetadata and oldmetadata.fields or {}
@@ -1958,6 +2280,7 @@ local function on_belt_after_dig(pos, oldnode, oldmetadata, digger)
         end
 
         active_conveyor_nodes[core.hash_node_position(bpos)] = nil
+        remove_pulley_shaft_entity(bpos)
 
         if has_shaft then
             core.set_node(bpos, {name = "kinetica:shaft", param2 = shaft_p2})
@@ -1991,30 +2314,19 @@ end
 
 local function insert_shaft_into_belt(pos, node, player, itemstack)
     node = node or core.get_node(pos)
-    if not is_belt_node(node.name) then
-        return false
-    end
+    if not is_belt_node(node.name) then return false end
 
     local meta      = core.get_meta(pos)
     local has_shaft = (meta:get_int("has_shaft") == 1) and not is_no_shaft_belt_name(node.name)
-    if has_shaft then
-        return false
-    end
+    if has_shaft then return false end
 
     local axle = get_belt_axle_axis(node.name, node.param2)
-    local shaft_p2 = 0
-    if axle.y ~= 0 then
-        shaft_p2 = 4
-    elseif axle.x ~= 0 then
-        shaft_p2 = 1
-    else
-        shaft_p2 = 0
-    end
+    local shaft_p2 = (axle.y ~= 0) and 4 or ((axle.x ~= 0) and 1 or 0)
 
     meta:set_int("has_shaft", 1)
     meta:set_int("shaft_param2", shaft_p2)
 
-    local is_active, rpm, spin_dir, _ = get_effective_belt_power(pos, meta, node)
+    local is_active, rpm, spin_dir = get_effective_belt_power(pos, meta)
     local own_span_hashes = {}
     for _, bpos in ipairs(get_belt_span_positions(pos, meta)) do
         own_span_hashes[core.hash_node_position(bpos)] = true
@@ -2058,7 +2370,6 @@ local function try_extend_or_insert_shaft_on_belt(pos, node, clicker, itemstack,
                     itemstack:take_item(1)
                 end
                 refresh_entire_belt_span(pos)
-                
                 if kinetica.api and kinetica.api.network.update then
                     kinetica.api.network.update(pointed_thing.above)
                 elseif kinetica.update_network then
@@ -2079,7 +2390,6 @@ local function try_extend_or_insert_shaft_on_belt(pos, node, clicker, itemstack,
                 itemstack:take_item(1)
             end
             refresh_entire_belt_span(pos)
-            
             if kinetica.api and kinetica.api.network.update then
                 kinetica.api.network.update(npos)
             elseif kinetica.update_network then
@@ -2139,7 +2449,7 @@ local function on_belt_rightclick(pos, node, clicker, itemstack, pointed_thing)
             meta:set_float("source_rpm", 0)
             meta:set_int("source_spin", 0)
 
-            local is_active, rpm, spin_dir, _ = get_effective_belt_power(pos, meta, node)
+            local is_active, rpm, spin_dir = get_effective_belt_power(pos, meta)
             update_single_belt_visual_and_timer(pos, node, is_active and rpm or 0, is_active and spin_dir or 0, false)
 
             local inv = clicker:get_inventory()
@@ -2165,7 +2475,7 @@ local function on_belt_rightclick(pos, node, clicker, itemstack, pointed_thing)
         return itemstack
     end
 
-    if shape ~= "sideways" then
+    if not is_sideways_shape(shape) and not is_vert_shape(shape) then
         local surf_y, _ = get_belt_surface_y_and_slope(pos, node, pos.x, pos.z)
         if surf_y then
             local drop_stack = itemstack:peek_item(1)
@@ -2192,20 +2502,7 @@ local function on_belt_rightclick(pos, node, clicker, itemstack, pointed_thing)
     return itemstack
 end
 
-local orig_item_place = core.item_place
-function core.item_place(itemstack, placer, pointed_thing, param2)
-    if pointed_thing and pointed_thing.type == "node" and pointed_thing.under and itemstack then
-        local wname = itemstack:get_name()
-        if is_shaft_item_name(wname) then
-            local unode = core.get_node(pointed_thing.under)
-            if is_belt_node(unode.name) then
-                try_extend_or_insert_shaft_on_belt(pointed_thing.under, unode, placer, itemstack, pointed_thing)
-                return itemstack, nil
-            end
-        end
-    end
-    return orig_item_place(itemstack, placer, pointed_thing, param2)
-end
+-- (Removed global core.item_place override; handled cleanly by register_on_mods_loaded shaft override below)
 
 core.register_on_mods_loaded(function()
     for name, def in pairs(core.registered_nodes) do
@@ -2229,7 +2526,7 @@ core.register_on_mods_loaded(function()
     end
 end)
 
-core.register_on_placenode(function(pos, newnode, placer, oldnode, itemstack, pointed_thing)
+core.register_on_placenode(function(pos, newnode)
     if not kinetica.is_kinetic_node or not kinetica.is_kinetic_node(newnode.name) then
         return
     end
@@ -2246,7 +2543,7 @@ core.register_on_placenode(function(pos, newnode, placer, oldnode, itemstack, po
     end
 end)
 
-core.register_on_dignode(function(pos, oldnode, digger)
+core.register_on_dignode(function(pos, oldnode)
     if not kinetica.is_kinetic_node or not kinetica.is_kinetic_node(oldnode.name) then
         return
     end
@@ -2263,22 +2560,26 @@ core.register_on_dignode(function(pos, oldnode, digger)
     end
 end)
 
-local function register_belt_variant(node_name, shape, is_idle, is_rev, anim_len, has_shaft)
-    local geom  = SHAPE_GEOM[shape] or SHAPE_GEOM.flat
-    local tiles = build_belt_tiles(shape, is_idle, is_rev, anim_len, has_shaft)
+-- ============================================================================
+-- NODE REGISTRATIONS (ALL 12 3D MESH SHAPES)
+-- ============================================================================
+local function register_belt_variant(node_name, shape, is_idle, is_rev, anim_len)
+    local sdef  = SHAPE_DEF[shape] or SHAPE_DEF.flat
+    local tiles = build_mesh_belt_tiles(is_idle, is_rev, anim_len)
 
     core.register_node(node_name, {
         description           = "Mechanical Belt",
-        drawtype              = "nodebox",
+        drawtype              = "mesh",
+        mesh                  = sdef.mesh,
         tiles                 = tiles,
         use_texture_alpha     = "clip",
+        backface_culling      = false,
         paramtype             = "light",
         paramtype2            = "facedir",
         sunlight_propagates   = true,
         is_ground_content     = false,
-        node_box              = geom.box,
-        selection_box         = geom.box,
-        collision_box         = geom.col,
+        selection_box         = sdef.sel,
+        collision_box         = sdef.col,
         drop                  = BELT_ITEM,
         groups = {
             handy                     = 1,
@@ -2293,13 +2594,21 @@ local function register_belt_variant(node_name, shape, is_idle, is_rev, anim_len
         on_construct = function(pos)
             core.get_node_timer(pos):start(CONFIG.TIMER_INTERVAL)
         end,
+        on_destruct    = function(pos)
+            remove_pulley_shaft_entity(pos)
+        end,
         on_timer       = belt_timer,
         after_dig_node = on_belt_after_dig,
         on_rightclick  = on_belt_rightclick,
     })
 end
 
-local SHAPES_TO_REGISTER = {"flat", "slope_bot", "slope_mid", "slope_top", "vert", "sideways"}
+local SHAPES_TO_REGISTER = {
+    "flat", "flat_start", "flat_end",
+    "slope_bot", "slope_mid", "slope_top",
+    "vert", "vert_bot", "vert_top",
+    "sideways", "sideways_start", "sideways_end",
+}
 
 for _, shape in ipairs(SHAPES_TO_REGISTER) do
     for _, has_shaft in ipairs({true, false}) do
@@ -2307,33 +2616,37 @@ for _, shape in ipairs(SHAPES_TO_REGISTER) do
         local idle_name = (shape == "flat")
             and (IDLE_NAME .. ns_suffix)
             or  (IDLE_NAME .. "_" .. shape .. "_idle" .. ns_suffix)
-        register_belt_variant(idle_name, shape, true, false, 0.48, has_shaft)
+        register_belt_variant(idle_name, shape, true, false, 0.44)
     end
 
     for _, tinfo in ipairs(CONFIG.ANIM_TIERS) do
         for _, is_rev in ipairs({false, true}) do
             local rev_suffix = is_rev and "_rev" or ""
             for _, role in ipairs({"", "_ns", "_relay"}) do
-                local has_shaft = (role ~= "_ns")
                 local prefix    = (shape == "flat") and IDLE_NAME or (IDLE_NAME .. "_" .. shape)
                 local full_name = prefix .. "_" .. tinfo.name .. rev_suffix .. role
-                register_belt_variant(full_name, shape, false, is_rev, tinfo.length, has_shaft)
+                register_belt_variant(full_name, shape, false, is_rev, tinfo.length)
             end
         end
     end
 end
 
 core.register_lbm({
-    label             = "Wake Mechanical Belts on chunk load",
+    label             = "Wake Mechanical Belts & 3D Pulley Shafts on chunk load",
     name              = "kinetica:wake_belts_lbm",
     nodenames         = {"group:mechanical_belt"},
     run_at_every_load = true,
     action = function(pos, node)
+        local meta = core.get_meta(pos)
+        local is_active, rpm, spin_dir = get_effective_belt_power(pos, meta)
+        sync_pulley_shaft_entity(pos, node, is_active and rpm or 0, is_active and spin_dir or 0)
+
         local timer = core.get_node_timer(pos)
         if not timer:is_started() then
             timer:start(CONFIG.TIMER_INTERVAL)
         end
-        if not is_idle_belt_name(node.name) and get_belt_shape(node.name, nil) ~= "sideways" then
+        local sh = get_belt_shape(node.name, meta)
+        if not is_idle_belt_name(node.name) and not is_sideways_shape(sh) and not is_vert_shape(sh) then
             active_conveyor_nodes[core.hash_node_position(pos)] = {
                 pos = {x = pos.x, y = pos.y, z = pos.z},
             }
@@ -2341,29 +2654,14 @@ core.register_lbm({
     end,
 })
 
-local function get_shaft_axis_vec(param2)
-    if kinetica.abs_axis then
-        return kinetica.abs_axis(param2)
-    end
-    local axis_idx = math.floor((param2 or 0) / 4)
-    if axis_idx == 0 or axis_idx == 5 then
-        return {x = 0, y = 1, z = 0}
-    elseif axis_idx == 1 or axis_idx == 2 then
-        return {x = 0, y = 0, z = 1}
-    else
-        return {x = 1, y = 0, z = 0}
-    end
-end
-
+-- ============================================================================
+-- STRICT CREATE-STYLE BELT SPAN PLACEMENT (0°, 45°, 90°)
+-- ============================================================================
 local function dir_to_belt_param2(dx, dz, shaft_axis)
-    if dx > 0 then
-        return 3
-    elseif dx < 0 then
-        return 1
-    elseif dz > 0 then
-        return 2
-    elseif dz < 0 then
-        return 0
+    if dx > 0 then return 3
+    elseif dx < 0 then return 1
+    elseif dz > 0 then return 2
+    elseif dz < 0 then return 0
     end
     if shaft_axis and shaft_axis.x ~= 0 then
         return 2
@@ -2371,30 +2669,23 @@ local function dir_to_belt_param2(dx, dz, shaft_axis)
     return 3
 end
 
-local function compute_span_block_shape(span_nodes, k, ax1, adx, ady, adz)
+local function compute_span_block_shape(k, total, ax1, adx, ady, adz)
     if ax1.y ~= 0 then
-        return "sideways"
+        if k == 1 then return "sideways_start"
+        elseif k == total then return "sideways_end"
+        else return "sideways" end
     elseif adx == 0 and adz == 0 and ady > 0 then
-        return "vert"
+        if k == 1 then return "vert_bot"
+        elseif k == total then return "vert_top"
+        else return "vert" end
     elseif ady == 0 then
-        return "flat"
-    end
-
-    local total  = #span_nodes
-    local cur_y  = span_nodes[k].pos.y
-    local prev_y = (k > 1)     and span_nodes[k - 1].pos.y or cur_y
-    local next_y = (k < total) and span_nodes[k + 1].pos.y or cur_y
-    local rises_from_prev = (cur_y > prev_y)
-    local rises_to_next   = (next_y > cur_y)
-
-    if rises_from_prev and rises_to_next then
-        return "slope_mid"
-    elseif not rises_from_prev and rises_to_next then
-        return "slope_bot"
-    elseif rises_from_prev and not rises_to_next then
-        return "slope_top"
+        if k == 1 then return "flat_start"
+        elseif k == total then return "flat_end"
+        else return "flat" end
     else
-        return "flat"
+        if k == 1 then return "slope_bot"
+        elseif k == total then return "slope_top"
+        else return "slope_mid" end
     end
 end
 
@@ -2440,8 +2731,8 @@ local function try_place_belt_span(player, pos1, pos2)
     end
 
     local horiz_len = math.max(adx, adz)
-    if horiz_len > 0 and ady > horiz_len then
-        core.chat_send_player(pname, "[Kinetica] Slope is too steep (vertical rise cannot exceed horizontal run)!")
+    if horiz_len > 0 and ady > 0 and ady ~= horiz_len then
+        core.chat_send_player(pname, "[Kinetica] Belts must be horizontal, exact 45° diagonal, or vertical!")
         return false
     end
 
@@ -2491,8 +2782,9 @@ local function try_place_belt_span(player, pos1, pos2)
         end
     end
 
+    local total = #span_nodes
     for k, info in ipairs(span_nodes) do
-        local shape     = compute_span_block_shape(span_nodes, k, ax1, adx, ady, adz)
+        local shape     = compute_span_block_shape(k, total, ax1, adx, ady, adz)
         local node_name = get_target_belt_node_name(shape, info.has_shaft, false, 0, param2, 0)
         core.set_node(info.pos, {name = node_name, param2 = param2})
 
@@ -2510,6 +2802,7 @@ local function try_place_belt_span(player, pos1, pos2)
         bmeta:set_int("end_y", ey)
         bmeta:set_int("end_z", ez)
 
+        sync_pulley_shaft_entity(info.pos, core.get_node(info.pos), 0, 0)
         core.get_node_timer(info.pos):start(CONFIG.TIMER_INTERVAL)
         spawn_belt_particles(info.pos, "connect")
     end
@@ -2520,12 +2813,13 @@ local function try_place_belt_span(player, pos1, pos2)
     return true
 end
 
-local belt_item_icon = build_create_belt_item_icon()
-
+-- ============================================================================
+-- BELT CRAFTITEM & RECIPE
+-- ============================================================================
 core.register_craftitem(BELT_ITEM, {
-    description     = string.format("Mechanical Belt (Min %d RPM)\nRight-click two aligned Shafts to connect them with a conveyor belt.", CONFIG.MIN_RPM),
-    inventory_image = belt_item_icon,
-    wield_image     = belt_item_icon,
+    description     = string.format("Mechanical Belt (Min %d RPM)\nRight-click two aligned Shafts (0°, 45°, or 90°) to connect them.", CONFIG.MIN_RPM),
+    inventory_image = CONFIG.TEX_BELT_ITEM,
+    wield_image     = CONFIG.TEX_BELT_ITEM,
     on_place = function(itemstack, placer, pointed_thing)
         if not placer or not placer:is_player() then return itemstack end
         if pointed_thing.type ~= "node" then return itemstack end
@@ -2537,6 +2831,7 @@ core.register_craftitem(BELT_ITEM, {
         if not (kinetica.is_shaft and kinetica.is_shaft(node.name)) then
             if player_selections[pname] then
                 player_selections[pname] = nil
+                clear_belt_preview(pname)
                 core.chat_send_player(pname, "[Kinetica] Belt selection cleared.")
             end
             return itemstack
@@ -2558,11 +2853,13 @@ core.register_craftitem(BELT_ITEM, {
 
         if sel.pos.x == pos.x and sel.pos.y == pos.y and sel.pos.z == pos.z then
             player_selections[pname] = nil
+            clear_belt_preview(pname)
             core.chat_send_player(pname, "[Kinetica] Belt selection cancelled.")
             return itemstack
         end
 
         player_selections[pname] = nil
+        clear_belt_preview(pname)
         if try_place_belt_span(placer, sel.pos, pos) then
             if not core.is_creative_enabled(pname) then
                 itemstack:take_item(1)
@@ -2575,7 +2872,7 @@ core.register_craftitem(BELT_ITEM, {
 core.register_craft({
     output = "kinetica:belt_item 2",
     recipe = {
-        {"mcl_ocean:dried_kelp", "mcl_ocean:dried_kelp",     "mcl_ocean:dried_kelp"},
+        {"mcl_ocean:dried_kelp", "mcl_ocean:dried_kelp",    "mcl_ocean:dried_kelp"},
         {"mcl_ocean:dried_kelp", "kinetica:andesite_alloy", "mcl_ocean:dried_kelp"},
     },
 })

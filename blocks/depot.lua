@@ -1,8 +1,12 @@
+-- kinetica/blocks/depot.lua
 kinetica = kinetica or {}
 
 local modname = core.get_current_modname() or "kinetica"
 local modpath = core.get_modpath(modname) or ""
 
+-- ============================================================================
+-- TOP CONFIGURATION SECTION
+-- ============================================================================
 local CONFIG = {
     TICK_INTERVAL               = 0.20,
     DEPOT_TOP_Y                 = 4 / 16,
@@ -12,9 +16,10 @@ local CONFIG = {
     AUTO_EJECT_TO_OUTGOING_BELT = true,
     BELT_EJECT_BATCH_SIZE       = 16,
     ENABLE_FAN_PROCESSING       = true,
-    FAN_RANGE_AT_5_RPM          = 1,
-    FAN_RANGE_AT_512_RPM        = 12,
-    PROCESS_TIME_AT_5_RPM       = 6.0,
+    FALLBACK_MIN_RPM            = 16,
+    FALLBACK_RANGE_MIN          = 3,
+    FALLBACK_RANGE_MAX          = 14,
+    PROCESS_TIME_AT_MIN_RPM     = 4.5,
     PROCESS_TIME_AT_512_RPM     = 0.8,
     SCALE_TIME_BY_STACK_SIZE    = true,
 
@@ -30,12 +35,22 @@ local CONFIG = {
 local DEPOT_NAME   = "kinetica:depot"
 local VISUAL_ENT   = "kinetica:depot_item_visual"
 local CHUTE_NAME   = "kinetica:chute"
-local OUTPUT_SLOTS = 4
+local OUTPUT_SLOTS = 9  -- Enough to hold a full stack of 64 washed Raw Iron (576 nuggets + redstone) without overflow!
 
 local function file_exists(filename)
-    local f = io.open(modpath .. "/textures/" .. filename, "r")
-    if f then f:close(); return true end
+    local ok, f = pcall(io.open, modpath .. "/textures/" .. filename, "r")
+    if ok and f then f:close(); return true end
     return false
+end
+
+local function resolve_item_name(name)
+    if core.registered_items[name] then return name end
+    if name == "mcl_redstone:redstone" and core.registered_items["mesecons:redstone"] then
+        return "mesecons:redstone"
+    elseif name == "mesecons:redstone" and core.registered_items["mcl_redstone:redstone"] then
+        return "mcl_redstone:redstone"
+    end
+    return nil
 end
 
 local function get_depot_tiles()
@@ -51,19 +66,16 @@ local function get_depot_tiles()
     return { CONFIG.TEX_FALLBACK_TOP, CONFIG.TEX_FALLBACK_BOTTOM, side_tex, side_tex, side_tex, side_tex }
 end
 
-local function rpm_factor(rpm)
-    if not rpm or rpm <= 5 then return 0.0 end
-    return math.min(1.0, math.max(0.0, (rpm - 5) / (512 - 5)))
-end
-
 local function lerp(a, b, t) return a + t * (b - a) end
 
-local function get_fan_range(rpm)
-    return math.floor(lerp(CONFIG.FAN_RANGE_AT_5_RPM, CONFIG.FAN_RANGE_AT_512_RPM, rpm_factor(rpm)) + 0.5)
-end
-
 local function get_process_time(rpm, stack_count)
-    local base = lerp(CONFIG.PROCESS_TIME_AT_5_RPM, CONFIG.PROCESS_TIME_AT_512_RPM, rpm_factor(rpm))
+    if kinetica.get_fan_process_time then
+        return kinetica.get_fan_process_time(rpm, stack_count)
+    end
+    local rf = (rpm and rpm > CONFIG.FALLBACK_MIN_RPM)
+        and math.min(1.0, math.max(0.0, (rpm - CONFIG.FALLBACK_MIN_RPM) / (512 - CONFIG.FALLBACK_MIN_RPM)))
+        or 0.0
+    local base = lerp(CONFIG.PROCESS_TIME_AT_MIN_RPM, CONFIG.PROCESS_TIME_AT_512_RPM, rf)
     if CONFIG.SCALE_TIME_BY_STACK_SIZE and stack_count and stack_count > 16 then
         return base * math.min(4, math.ceil(stack_count / 16))
     end
@@ -114,25 +126,32 @@ local function insert_onto_depot(inv, stack)
     if not stack or stack:is_empty() then return ItemStack("") end
     local held, slot_list = get_active_hold_stack(inv)
     if held:is_empty() then
-        inv:set_stack("main", 1, stack)
+        inv:set_stack("main", 1, ItemStack(stack))
         return ItemStack("")
     elseif held:get_name() == stack:get_name() then
-        local leftover = held:add_item(stack)
+        local leftover = held:add_item(ItemStack(stack))
         inv:set_stack(slot_list, 1, held)
         return leftover
     end
-    return stack
+    return ItemStack(stack)
 end
 
 core.register_entity(VISUAL_ENT, {
     initial_properties = {
-        physical = false, collide_with_objects = false, pointable = false, visual = "wielditem",
-        wield_item = "mcl_core:iron_ingot", visual_size = {x = 0.30, y = 0.30, z = 0.30},
-        automatic_rotate = CONFIG.LAY_ITEMS_FLAT and 0 or 1.0, static_save = false,
+        physical             = false,
+        collide_with_objects = false,
+        pointable            = false,
+        visual               = "wielditem",
+        wield_item           = "mcl_core:iron_ingot",
+        visual_size          = {x = 0.30, y = 0.30, z = 0.30},
+        automatic_rotate     = CONFIG.LAY_ITEMS_FLAT and 0 or 1.0,
+        static_save          = false,
     },
     on_activate = function(self)
         self.object:set_armor_groups({immortal = 1})
-        if CONFIG.LAY_ITEMS_FLAT and self.object.set_rotation then self.object:set_rotation({x = math.pi / 2, y = 0, z = 0}) end
+        if CONFIG.LAY_ITEMS_FLAT and self.object.set_rotation then
+            self.object:set_rotation({x = math.pi / 2, y = 0, z = 0})
+        end
     end,
     on_step = function(self, dtime)
         self._check_timer = (self._check_timer or 0) + dtime
@@ -140,7 +159,12 @@ core.register_entity(VISUAL_ENT, {
             self._check_timer = 0
             local pos = self.object:get_pos()
             if not pos then self.object:remove(); return end
-            if core.get_node({x = math.floor(pos.x + 0.5), y = math.floor(pos.y - CONFIG.DEPOT_TOP_Y - CONFIG.ITEM_VISUAL_OFFSET_Y + 0.5), z = math.floor(pos.z + 0.5)}).name ~= DEPOT_NAME then
+            local npos = {
+                x = math.floor(pos.x + 0.5),
+                y = math.floor(pos.y - CONFIG.DEPOT_TOP_Y - CONFIG.ITEM_VISUAL_OFFSET_Y + 0.5),
+                z = math.floor(pos.z + 0.5),
+            }
+            if core.get_node(npos).name ~= DEPOT_NAME then
                 self.object:remove()
             end
         end
@@ -171,7 +195,9 @@ local function sync_depot_visual_entity(pos, inv)
         if luaent and luaent._displayed_item ~= itemname then
             luaent._displayed_item = itemname
             found_obj:set_properties({ wield_item = itemname, visual_size = {x = 0.30, y = 0.30, z = 0.30} })
-            if CONFIG.LAY_ITEMS_FLAT and found_obj.set_rotation then found_obj:set_rotation({x = math.pi / 2, y = 0, z = 0}) end
+            if CONFIG.LAY_ITEMS_FLAT and found_obj.set_rotation then
+                found_obj:set_rotation({x = math.pi / 2, y = 0, z = 0})
+            end
         end
     end
 end
@@ -184,16 +210,17 @@ local function remove_depot_visual_entity(pos)
     end
 end
 
--- NOTE: FAN RECIPES DELETED! (Routed cleanly to recipes.lua API)
-
 local function is_food_item(itemname)
+    if kinetica.is_food_item then return kinetica.is_food_item(itemname) end
     local def = core.registered_items[itemname]
     if not def then return false end
     if def.groups and (def.groups.food or def.groups.eatable) then return true end
     if string.find(itemname, "beef") or string.find(itemname, "pork") or string.find(itemname, "chicken") or
        string.find(itemname, "mutton") or string.find(itemname, "rabbit") or string.find(itemname, "cod") or
        string.find(itemname, "salmon") or string.find(itemname, "potato") or string.find(itemname, "kelp") or
-       string.find(itemname, "bread") or string.find(itemname, "cooked") then return true end
+       string.find(itemname, "bread") or string.find(itemname, "cooked") then
+        return true
+    end
     return false
 end
 
@@ -212,28 +239,41 @@ local function can_item_be_processed(itemname, catalyst)
         if cooked and cooked.item and not cooked.item:is_empty() then
             if catalyst == "smoking" then
                 if is_food_item(itemname) or is_food_item(cooked.item:get_name()) then return true, cooked end
-            else return true, cooked end
+            else
+                return true, cooked
+            end
         end
     end
     return false, nil
 end
 
-local AXIS_TO_FAN_DIR = {[0] = {x = 0, y = 1, z = 0}, [1] = {x = 0, y = 0, z = 1}, [2] = {x = 0, y = 0, z = -1}, [3] = {x = 1, y = 0, z = 0}, [4] = {x = -1, y = 0, z = 0}, [5] = {x = 0, y = -1, z = 0}}
-local function get_fan_dir(param2) return AXIS_TO_FAN_DIR[math.floor(((param2 or 0) % 24) / 4)] or AXIS_TO_FAN_DIR[0] end
-
-local function is_fan_pulling(fmeta, cnode)
-    if fmeta:get_int("is_pull") == 1 then return true end
-    local spin_dir = fmeta:get_int("spin_dir")
-    local is_pull  = (spin_dir == -1) or (cnode.name == "kinetica:encased_fan_active_ccw")
-    if fmeta:get_int("invert_dir") == 1 then is_pull = not is_pull end
-    return is_pull
-end
-
+-- Fallback fan scanner in case depot.lua loads before encased_fan.lua
+local AXIS_TO_FAN_DIR = {
+    [0] = {x = 0, y = 1, z = 0}, [1] = {x = 0, y = 0, z = 1},
+    [2] = {x = 0, y = 0, z = -1}, [3] = {x = 1, y = 0, z = 0},
+    [4] = {x = -1, y = 0, z = 0}, [5] = {x = 0, y = -1, z = 0},
+}
 local CATALYST_PRIORITY = { washing = 1, freezing = 2, smoking = 3, haunting = 4, blasting = 5 }
+local SCAN_DIRS = {
+    {x = 1, y = 0, z = 0}, {x = -1, y = 0, z = 0},
+    {x = 0, y = 0, z = 1}, {x = 0, y = 0, z = -1},
+    {x = 0, y = 1, z = 0}, {x = 0, y = -1, z = 0},
+}
 
-local function classify_stream_cell(node_name)
-    if node_name == "air" or node_name == DEPOT_NAME or node_name == CHUTE_NAME or core.get_item_group(node_name, "mechanical_belt") > 0 then return true, nil end
-    if node_name == "ignore" then return false, nil end
+local function fallback_classify_cell(node_name)
+    if node_name == "air" or node_name == CHUTE_NAME or
+       core.get_item_group(node_name, "mechanical_belt") > 0 or
+       core.get_item_group(node_name, "kinetica_funnel") > 0 then
+        return true, nil
+    end
+    if node_name == "ignore" or node_name == DEPOT_NAME or
+       core.get_item_group(node_name, "kinetica_depot") > 0 or
+       core.get_item_group(node_name, "kinetica_tunnel") > 0 then
+        return false, nil
+    end
+    if node_name == "kinetica:blaze_burner_empty" then return true, nil end
+    if node_name == "kinetica:blaze_burner_heated" or node_name == "kinetica:blaze_burner_superheated" then return true, "blasting" end
+    if node_name == "kinetica:blaze_burner" then return true, "smoking" end
     if core.get_item_group(node_name, "lava") > 0 or string.find(node_name, "lava") then return true, "blasting" end
     if string.find(node_name, "soul_fire") or string.find(node_name, "soul_campfire") then return true, "haunting" end
     if core.get_item_group(node_name, "fire") > 0 or string.find(node_name, ":fire") or string.find(node_name, "campfire") then return true, "smoking" end
@@ -245,33 +285,34 @@ local function classify_stream_cell(node_name)
     return false, nil
 end
 
-local SCAN_DIRS = {{x = 1, y = 0, z = 0}, {x = -1, y = 0, z = 0}, {x = 0, y = 0, z = 1}, {x = 0, y = 0, z = -1}, {x = 0, y = 1, z = 0}, {x = 0, y = -1, z = 0}}
-
 local function find_fan_catalyst_on_depot(pos)
-    for _, lvl in ipairs({{pt = pos, same_level = true}, {pt = {x = pos.x, y = pos.y + 1, z = pos.z}, same_level = false}}) do
-        local tpos = lvl.pt
+    if kinetica.get_fan_stream_at then
+        return kinetica.get_fan_stream_at(pos)
+    end
+    local now = math.floor(core.get_gametime())
+    for _, tpos in ipairs({ pos, {x = pos.x, y = pos.y + 1, z = pos.z} }) do
         for _, d in ipairs(SCAN_DIRS) do
             local best_cat = nil
-            for dist = 1, CONFIG.FAN_RANGE_AT_512_RPM do
-                local cpos = {x = tpos.x + d.x * dist, y = tpos.y + d.y * dist, z = tpos.z + d.z * dist}
+            for dist = 1, CONFIG.FALLBACK_RANGE_MAX do
+                local cpos  = {x = tpos.x + d.x * dist, y = tpos.y + d.y * dist, z = tpos.z + d.z * dist}
                 local cnode = core.get_node(cpos)
-
                 if core.get_item_group(cnode.name, "encased_fan") > 0 then
                     local fmeta = core.get_meta(cpos)
-                    if fmeta:get_string("active") == "true" then
-                        local fdir = get_fan_dir(cnode.param2)
+                    if fmeta:get_string("active") == "true" and fmeta:get_int("lit_until") >= now then
+                        local fdir = AXIS_TO_FAN_DIR[math.floor(((cnode.param2 or 0) % 24) / 4)] or AXIS_TO_FAN_DIR[0]
                         if fdir.x == -d.x and fdir.y == -d.y and fdir.z == -d.z then
                             local rpm = fmeta:get_float("rpm")
-                            local pulling = is_fan_pulling(fmeta, cnode)
-                            if dist <= get_fan_range(rpm) then
-                                return true, (not pulling) and best_cat or nil, rpm, pulling
+                            local rf  = math.min(1.0, math.max(0.0, (rpm - CONFIG.FALLBACK_MIN_RPM) / (512 - CONFIG.FALLBACK_MIN_RPM)))
+                            local rng = math.floor(lerp(CONFIG.FALLBACK_RANGE_MIN, CONFIG.FALLBACK_RANGE_MAX, rf) + 0.5)
+                            if rpm >= CONFIG.FALLBACK_MIN_RPM and dist <= rng then
+                                local is_pull = (fmeta:get_int("is_pull") == 1)
+                                return true, (not is_pull) and best_cat or nil, rpm, is_pull
                             end
                         end
                     end
                     break
                 end
-
-                local passable, cat = classify_stream_cell(cnode.name)
+                local passable, cat = fallback_classify_cell(cnode.name)
                 if not passable then break end
                 if cat and (not best_cat or (CATALYST_PRIORITY[cat] or 0) >= (CATALYST_PRIORITY[best_cat] or 0)) then
                     best_cat = cat
@@ -305,30 +346,37 @@ local function spawn_depot_item_reaction_particles(pos, catalyst)
     })
 end
 
-local function deposit_processed_output(pos, inv, out_stack)
-    if not out_stack or out_stack:is_empty() then return end
-    local leftover = inv:add_item("output", out_stack)
-    if not leftover:is_empty() then core.add_item({x = pos.x, y = pos.y + CONFIG.DEPOT_TOP_Y + 0.25, z = pos.z}, leftover) end
+-- Properly split large quantities by item max stack size so outputs NEVER get clamped or vanish!
+local function deposit_processed_qty(pos, inv, item_name, total_qty)
+    if not item_name or item_name == "" or (total_qty or 0) <= 0 then return end
+    local max_s = ItemStack(item_name):get_stack_max()
+    if max_s <= 0 then max_s = 64 end
+    while total_qty > 0 do
+        local batch = math.min(total_qty, max_s)
+        local leftover = inv:add_item("output", ItemStack(item_name .. " " .. batch))
+        if not leftover:is_empty() then
+            core.add_item({x = pos.x, y = pos.y + CONFIG.DEPOT_TOP_Y + 0.25, z = pos.z}, leftover)
+        end
+        total_qty = total_qty - batch
+    end
 end
 
 local function deposit_chance_table_to_depot(pos, inv, count, chance_table)
     local out_totals = {}
     for _ = 1, count do
         for _, rule in ipairs(chance_table) do
-            if core.registered_items[rule.item] then
+            local resolved = resolve_item_name(rule.item)
+            if resolved then
                 for _ = 1, (rule.rolls or 1) do
-                    if math.random() <= rule.chance then out_totals[rule.item] = (out_totals[rule.item] or 0) + (rule.count or 1) end
+                    if math.random() <= rule.chance then
+                        out_totals[resolved] = (out_totals[resolved] or 0) + (rule.count or 1)
+                    end
                 end
             end
         end
     end
     for item_name, total_qty in pairs(out_totals) do
-        local max_s = ItemStack(item_name):get_stack_max()
-        while total_qty > 0 do
-            local batch = math.min(total_qty, max_s)
-            deposit_processed_output(pos, inv, ItemStack(item_name .. " " .. batch))
-            total_qty = total_qty - batch
-        end
+        deposit_processed_qty(pos, inv, item_name, total_qty)
     end
 end
 
@@ -340,9 +388,8 @@ local function complete_depot_processing(pos, inv, stack, catalyst, cooked_res)
     inv:set_stack("main",  1, ItemStack(""))
 
     local recipe = kinetica.api and kinetica.api.recipes and kinetica.api.recipes[catalyst] and kinetica.api.recipes[catalyst][itemname]
-    
     if type(recipe) == "string" then
-        deposit_processed_output(pos, inv, ItemStack(recipe .. " " .. count))
+        deposit_processed_qty(pos, inv, recipe, count)
         return
     elseif type(recipe) == "table" then
         deposit_chance_table_to_depot(pos, inv, count, recipe)
@@ -350,7 +397,7 @@ local function complete_depot_processing(pos, inv, stack, catalyst, cooked_res)
     end
 
     if (catalyst == "smoking" or catalyst == "blasting") and cooked_res and cooked_res.item then
-        deposit_processed_output(pos, inv, ItemStack(cooked_res.item:get_name() .. " " .. (cooked_res.item:get_count() * count)))
+        deposit_processed_qty(pos, inv, cooked_res.item:get_name(), cooked_res.item:get_count() * count)
     end
 end
 
@@ -362,14 +409,20 @@ local function catch_incoming_items_on_depot(pos, inv)
         if luaent and luaent.name == "__builtin:item" and not luaent._kinetica_vacuumed and luaent.itemstring and luaent.itemstring ~= "" then
             local opos = obj:get_pos()
             if opos and math.abs(opos.x - pos.x) <= 0.62 and math.abs(opos.z - pos.z) <= 0.62 and opos.y >= (pos.y - 0.15) and opos.y <= (pos.y + 0.85) then
-                local istack = ItemStack(luaent.itemstring)
+                local istack   = ItemStack(luaent.itemstring)
                 local orig_cnt = istack:get_count()
                 local leftover = insert_onto_depot(inv, istack)
                 if leftover:is_empty() then
-                    luaent._kinetica_vacuumed = true; luaent._kinetica_on_belt = false; luaent.itemstring = ""
-                    obj:remove(); caught = true
+                    luaent._kinetica_vacuumed = true
+                    luaent._kinetica_on_belt  = false
+                    luaent.itemstring         = ""
+                    obj:remove()
+                    caught = true
                 elseif leftover:get_count() < orig_cnt then
-                    luaent.itemstring = leftover:to_string(); caught = true
+                    luaent.itemstring = leftover:to_string()
+                    if luaent.set_item then luaent:set_item(luaent.itemstring) end
+                    obj:set_velocity({x = 0, y = 0, z = 0})
+                    caught = true
                 end
             end
         end
@@ -379,7 +432,9 @@ end
 
 local function get_belt_outgoing_move_dir(bnode)
     if not kinetica.is_belt or not kinetica.is_belt(bnode.name) then return nil end
-    if bnode.name == "kinetica:belt" or bnode.name == "kinetica:belt_ns" or string.find(bnode.name, "_idle") or string.find(bnode.name, "sideways") then return nil end
+    if bnode.name == "kinetica:belt" or bnode.name == "kinetica:belt_ns" or string.find(bnode.name, "_idle") or string.find(bnode.name, "sideways") then
+        return nil
+    end
     local d = core.facedir_to_dir((bnode.param2 or 0) % 4) or {x = 0, y = 0, z = 1}
     local tsign = string.find(bnode.name, "_rev") and -1 or 1
     return {x = -d.x * tsign, y = 0, z = -d.z * tsign}
@@ -412,7 +467,10 @@ local function try_eject_to_outgoing_belt(pos, inv, can_eject_main)
             if not crowded then
                 local eject_cnt = math.min(stack:get_count(), CONFIG.BELT_EJECT_BATCH_SIZE)
                 if core.add_item(belt_top, stack:peek_item(eject_cnt)) then
-                    stack:take_item(eject_cnt); inv:set_stack(target_list, target_idx, stack)
+                    stack:take_item(eject_cnt)
+                    inv:set_stack(target_list, target_idx, stack)
+                    local bt = core.get_node_timer(bpos)
+                    if bt and not bt:is_started() then bt:start(0.05) end
                     return true
                 end
             end
@@ -424,7 +482,9 @@ end
 local function update_depot_infotext(meta, inv, catalyst, pct, is_pull)
     local disp_stack = get_displayed_stack(inv)
     if disp_stack:is_empty() then
-        meta:set_string("infotext", (catalyst and not is_pull) and string.format("Depot: Empty [Fan Stream: %s]", string.upper(catalyst)) or "Depot: Empty (Right-Click or use Chute/Belt to place items)")
+        meta:set_string("infotext", (catalyst and not is_pull)
+            and string.format("Depot: Empty [Fan Stream: %s]", string.upper(catalyst))
+            or "Depot: Empty (Right-Click or use Funnel/Chute/Belt to place items)")
         return
     end
 
@@ -449,9 +509,25 @@ local function update_depot_infotext(meta, inv, catalyst, pct, is_pull)
     end
 end
 
-local function depot_timer(pos, elapsed)
+-- Public helper for Funnels / Chutes / Belts to safely insert into a Depot
+function kinetica.depot_insert(pos, stack)
+    if not stack or stack:is_empty() then return ItemStack("") end
     local meta = core.get_meta(pos)
     local inv  = ensure_depot_inventory(meta)
+    local leftover = insert_onto_depot(inv, stack)
+    if leftover:get_count() < stack:get_count() then
+        sync_depot_visual_entity(pos, inv)
+        update_depot_infotext(meta, inv, nil, 0, false)
+        notify_comparators(pos)
+        local timer = core.get_node_timer(pos)
+        if timer and not timer:is_started() then timer:start(CONFIG.TICK_INTERVAL) end
+    end
+    return leftover
+end
+
+local function depot_timer(pos, elapsed)
+    local meta    = core.get_meta(pos)
+    local inv     = ensure_depot_inventory(meta)
     local changed = catch_incoming_items_on_depot(pos, inv)
 
     local has_fan, catalyst, rpm, is_pull = find_fan_catalyst_on_depot(pos)
@@ -462,11 +538,16 @@ local function depot_timer(pos, elapsed)
         local can_proc, cooked_res = can_item_be_processed(held:get_name(), catalyst)
         if can_proc then
             is_processing = true
-            if slot_list ~= "input" then inv:set_stack("input", 1, held); inv:set_stack("main", 1, ItemStack("")) end
+            if slot_list ~= "input" then
+                inv:set_stack("input", 1, held)
+                inv:set_stack("main", 1, ItemStack(""))
+            end
 
             local prog = meta:get_float("proc_time")
             if meta:get_string("proc_cat") ~= catalyst or meta:get_string("proc_item") ~= held:get_name() then
-                prog = 0; meta:set_string("proc_cat", catalyst); meta:set_string("proc_item", held:get_name())
+                prog = 0
+                meta:set_string("proc_cat", catalyst)
+                meta:set_string("proc_item", held:get_name())
             end
 
             prog = prog + CONFIG.TICK_INTERVAL
@@ -475,7 +556,8 @@ local function depot_timer(pos, elapsed)
             if prog >= req_time then
                 meta:set_float("proc_time", 0)
                 complete_depot_processing(pos, inv, held, catalyst, cooked_res)
-                changed = true; pct = 100
+                changed = true
+                pct = 100
             else
                 meta:set_float("proc_time", prog)
                 pct = math.min(99, math.floor((prog / math.max(0.05, req_time)) * 100))
@@ -509,7 +591,9 @@ local function give_or_drop_to_player(pos, player, stack)
     if pinv then
         local leftover = pinv:add_item("main", stack)
         if not leftover:is_empty() then core.add_item({x = pos.x, y = pos.y + 0.5, z = pos.z}, leftover) end
-    else core.add_item({x = pos.x, y = pos.y + 0.5, z = pos.z}, stack) end
+    else
+        core.add_item({x = pos.x, y = pos.y + 0.5, z = pos.z}, stack)
+    end
 end
 
 local function extract_all_from_depot_to_player(pos, inv, player, single_item_only)
@@ -518,9 +602,14 @@ local function extract_all_from_depot_to_player(pos, inv, player, single_item_on
         local s = inv:get_stack("output", i)
         if not s:is_empty() then
             if single_item_only then
-                give_or_drop_to_player(pos, player, s:peek_item(1)); s:take_item(1); inv:set_stack("output", i, s); return true
+                give_or_drop_to_player(pos, player, s:peek_item(1))
+                s:take_item(1)
+                inv:set_stack("output", i, s)
+                return true
             else
-                give_or_drop_to_player(pos, player, s); inv:set_stack("output", i, ItemStack("")); took_any = true
+                give_or_drop_to_player(pos, player, s)
+                inv:set_stack("output", i, ItemStack(""))
+                took_any = true
             end
         end
     end
@@ -528,9 +617,14 @@ local function extract_all_from_depot_to_player(pos, inv, player, single_item_on
         local s = inv:get_stack(lname, 1)
         if not s:is_empty() then
             if single_item_only then
-                give_or_drop_to_player(pos, player, s:peek_item(1)); s:take_item(1); inv:set_stack(lname, 1, s); return true
+                give_or_drop_to_player(pos, player, s:peek_item(1))
+                s:take_item(1)
+                inv:set_stack(lname, 1, s)
+                return true
             else
-                give_or_drop_to_player(pos, player, s); inv:set_stack(lname, 1, ItemStack("")); took_any = true
+                give_or_drop_to_player(pos, player, s)
+                inv:set_stack(lname, 1, ItemStack(""))
+                took_any = true
             end
         end
     end
@@ -538,40 +632,58 @@ local function extract_all_from_depot_to_player(pos, inv, player, single_item_on
 end
 
 local function on_depot_rightclick(pos, node, clicker, itemstack)
-    if not clicker or not clicker:is_player() or core.is_protected(pos, clicker:get_player_name()) then return itemstack end
-    local meta, inv = core.get_meta(pos), ensure_depot_inventory(core.get_meta(pos))
+    if not clicker or not clicker:is_player() or core.is_protected(pos, clicker:get_player_name()) then
+        return itemstack
+    end
+    local meta     = core.get_meta(pos)
+    local inv      = ensure_depot_inventory(meta)
     local sneaking = clicker:get_player_control().sneak
+    local has_item = itemstack and not itemstack:is_empty()
+
+    if has_item and inv:is_empty("output") then
+        local held = get_active_hold_stack(inv)
+        if held:is_empty() or (held:get_name() == itemstack:get_name() and held:get_free_space() > 0) then
+            local to_add = sneaking and itemstack:peek_item(1) or ItemStack(itemstack)
+            local leftover = insert_onto_depot(inv, to_add)
+            local added = to_add:get_count() - leftover:get_count()
+            if added > 0 then
+                if not core.is_creative_enabled(clicker:get_player_name()) then
+                    itemstack:take_item(added)
+                end
+                core.sound_play("default_place_node_hard", {pos = pos, max_hear_distance = 10, gain = 0.5}, true)
+                sync_depot_visual_entity(pos, inv)
+                update_depot_infotext(meta, inv, nil, 0, false)
+                notify_comparators(pos)
+                local timer = core.get_node_timer(pos)
+                if not timer:is_started() then timer:start(CONFIG.TICK_INTERVAL) end
+                return itemstack
+            end
+        end
+    end
 
     if not inv:is_empty("output") or not inv:is_empty("main") or not inv:is_empty("input") then
         clicker:set_wielded_item(itemstack)
         if extract_all_from_depot_to_player(pos, inv, clicker, sneaking) then
             core.sound_play("default_place_node_hard", {pos = pos, max_hear_distance = 10, gain = 0.4}, true)
-            sync_depot_visual_entity(pos, inv); update_depot_infotext(meta, inv, nil, 0, false); notify_comparators(pos)
+            sync_depot_visual_entity(pos, inv)
+            update_depot_infotext(meta, inv, nil, 0, false)
+            notify_comparators(pos)
         end
         return clicker:get_wielded_item()
     end
 
-    if not itemstack or itemstack:is_empty() then return itemstack end
-    local leftover = inv:add_item("main", ItemStack(itemstack))
-    if not core.is_creative_enabled(clicker:get_player_name()) then itemstack = leftover end
-
-    core.sound_play("default_place_node_hard", {pos = pos, max_hear_distance = 10, gain = 0.5}, true)
-    sync_depot_visual_entity(pos, inv); update_depot_infotext(meta, inv, nil, 0, false); notify_comparators(pos)
-
-    local timer = core.get_node_timer(pos)
-    if not timer:is_started() then timer:start(CONFIG.TICK_INTERVAL) end
     return itemstack
 end
 
 local function on_hopper_in(hopper_pos, to_pos)
-    local h_inv, d_inv = core.get_meta(hopper_pos):get_inventory(), ensure_depot_inventory(core.get_meta(to_pos))
+    local h_inv = core.get_meta(hopper_pos):get_inventory()
     for i = 1, h_inv:get_size("main") do
         local stack = h_inv:get_stack("main", i)
         if not stack:is_empty() then
-            local leftover = insert_onto_depot(d_inv, stack:peek_item(1))
+            local leftover = kinetica.depot_insert(to_pos, stack:peek_item(1))
             if leftover:is_empty() then
-                stack:take_item(1); h_inv:set_stack("main", i, stack)
-                sync_depot_visual_entity(to_pos, d_inv); notify_comparators(to_pos)
+                stack:take_item(1)
+                h_inv:set_stack("main", i, stack)
                 return true
             end
         end
@@ -580,14 +692,18 @@ local function on_hopper_in(hopper_pos, to_pos)
 end
 
 local function on_hopper_out(from_pos, to_hopper_pos)
-    local d_inv, h_inv = ensure_depot_inventory(core.get_meta(from_pos)), core.get_meta(to_hopper_pos):get_inventory()
+    local d_inv = ensure_depot_inventory(core.get_meta(from_pos))
+    local h_inv = core.get_meta(to_hopper_pos):get_inventory()
     for i = 1, OUTPUT_SLOTS do
         local out_s = d_inv:get_stack("output", i)
         if not out_s:is_empty() then
             local single = out_s:peek_item(1)
             if h_inv:room_for_item("main", single) then
-                h_inv:add_item("main", single); out_s:take_item(1); d_inv:set_stack("output", i, out_s)
-                sync_depot_visual_entity(from_pos, d_inv); notify_comparators(from_pos)
+                h_inv:add_item("main", single)
+                out_s:take_item(1)
+                d_inv:set_stack("output", i, out_s)
+                sync_depot_visual_entity(from_pos, d_inv)
+                notify_comparators(from_pos)
                 return true
             end
         end
@@ -596,8 +712,11 @@ local function on_hopper_out(from_pos, to_hopper_pos)
     if not main_s:is_empty() then
         local single = main_s:peek_item(1)
         if h_inv:room_for_item("main", single) then
-            h_inv:add_item("main", single); main_s:take_item(1); d_inv:set_stack("main", 1, main_s)
-            sync_depot_visual_entity(from_pos, d_inv); notify_comparators(from_pos)
+            h_inv:add_item("main", single)
+            main_s:take_item(1)
+            d_inv:set_stack("main", 1, main_s)
+            sync_depot_visual_entity(from_pos, d_inv)
+            notify_comparators(from_pos)
             return true
         end
     end
@@ -605,9 +724,16 @@ local function on_hopper_out(from_pos, to_hopper_pos)
 end
 
 core.register_node(DEPOT_NAME, {
-    description = "Depot (Holds Items for Encased Fan Bulk Processing, Chutes & Mechanical Belts)",
+    description = "Depot (Holds Items for Encased Fan Bulk Processing, Funnels, Chutes & Mechanical Belts)",
     drawtype = "nodebox",
-    node_box = {type = "fixed", fixed = {{-8/16, -8/16, -8/16, 8/16, 1/16, 8/16}, {-7/16, 1/16, -7/16, 7/16, 2/16, 7/16}, {-8/16, 2/16, -8/16, 8/16, 4/16, 8/16}}},
+    node_box = {
+        type = "fixed",
+        fixed = {
+            {-8/16, -8/16, -8/16, 8/16, 1/16, 8/16},
+            {-7/16,  1/16, -7/16, 7/16, 2/16, 7/16},
+            {-8/16,  2/16, -8/16, 8/16, 4/16, 8/16},
+        },
+    },
     collision_box = {type = "fixed", fixed = {-8/16, -8/16, -8/16, 8/16, 4/16, 8/16}},
     selection_box = {type = "fixed", fixed = {-8/16, -8/16, -8/16, 8/16, 4/16, 8/16}},
     tiles = get_depot_tiles(),
@@ -641,8 +767,8 @@ core.register_node(DEPOT_NAME, {
         end
         notify_comparators(pos)
     end,
-    on_timer = depot_timer,
-    _on_hopper_in = on_hopper_in,
+    on_timer       = depot_timer,
+    _on_hopper_in  = on_hopper_in,
     _on_hopper_out = on_hopper_out,
 })
 
