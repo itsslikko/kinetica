@@ -3,12 +3,11 @@
 <img src="logo.png" alt="Kinetica" width="600" />
 
 # KINETICA
-**Kinetic Automation, Fluid Engineering & Dynamic Contraptions for Mineclonia & VoxeLibre**
+**Kinetic Automation, Fluid Engineering & Dynamic Contraptions for Mineclonia**
 
 [![GitHub Release](https://img.shields.io/github/v/release/itsslikko/kinetica?style=for-the-badge&color=D32F2F&labelColor=111111)](https://github.com/itsslikko/kinetica/releases)
 [![ContentDB](https://img.shields.io/badge/ContentDB-Kinetica-C68B2C?style=for-the-badge&labelColor=111111)](https://content.luanti.org/packages/itsslikko/kinetica/)
-[![Supported Games](https://img.shields.io/badge/Games-Mineclonia%20%7C%20VoxeLibre-424242?style=for-the-badge&labelColor=111111)](#dependencies)
-[![GitHub Issues](https://img.shields.io/github/issues/itsslikko/kinetica?style=for-the-badge&color=D32F2F&labelColor=111111)](https://github.com/itsslikko/kinetica/issues)
+[![Supported Game](https://img.shields.io/badge/Game-Mineclonia-424242?style=for-the-badge&labelColor=111111)](#dependencies)
 [![License](https://img.shields.io/badge/License-MIT%20%2F%20CC%20BY--SA%204.0-424242?style=for-the-badge&labelColor=111111)](LICENSE.md)
 
 [Core Systems](#core-systems--progression) • [Documentation](#documentation-telemetry--configuration) • [Installation](#installation) • [Dependencies](#dependencies) • [Development Process](#development-process--transparency) • [Roadmap](#roadmap)
@@ -17,7 +16,7 @@
 
 ---
 
-**Kinetica** brings Create-inspired mechanical power, fluid engineering, wireless & analog redstone, dynamic contraptions, and full factory automation to **Mineclonia** and **VoxeLibre**.
+**Kinetica** brings Create-inspired mechanical power, fluid engineering, wireless & analog redstone, dynamic contraptions, and full factory automation to **Mineclonia**.
 
 Harness water, wind, and pressurized steam to generate Rotational Power (KU), transmit it through 3D shafts, cogwheels, gearboxes, and twistable chain drives, and power a full suite of kinetic processing and logistics machines.
 
@@ -61,7 +60,7 @@ Harness water, wind, and pressurized steam to generate Rotational Power (KU), tr
 
 1. **ContentDB (Recommended):** Open Luanti → **Content** → **Browse online content**, search for **Kinetica**, and click **Install**.
 2. **Manual (GitHub):** Download the latest release from [Releases](https://github.com/itsslikko/kinetica/releases) and extract the folder into your Luanti `mods/` directory as `kinetica`.
-3. Enable `kinetica` in your Mineclonia or VoxeLibre world configuration.
+3. Enable `kinetica` in your Mineclonia world configuration.
 
 ---
 
@@ -69,8 +68,8 @@ Harness water, wind, and pressurized steam to generate Rotational Power (KU), tr
 
 | Type | Mods |
 | :--- | :--- |
-| **Required** | `mcl_core`, `mcl_sounds`, `mcl_formspec`, `mcl_experience`, `mcl_redstone` |
-| **Optional** | `dynamic_liquid`, `mcl_pistons`, `mcl_copper`, `mcl_deepslate`, `mcl_nether`, `mcl_raw_ores`, `mcl_honey`, `mcl_armor`, `mcl_hunger`, `mesecons`, `steampunk_blimp` |
+| **Required** | `mcl_core`, `mcl_sounds`, `mcl_pistons`, `mcl_formspec`, `mcl_experience`, `mcl_redstone` |
+| **Optional** | `dynamic_liquid`, `mcl_copper`, `mcl_deepslate`, `mcl_nether`, `mcl_raw_ores`, `mcl_honey`, `mcl_armor`, `mcl_hunger`, `mesecons`, `steampunk_blimp` |
 
 ---
 
@@ -79,7 +78,7 @@ Harness water, wind, and pressurized steam to generate Rotational Power (KU), tr
 Kinetica is an actively maintained, AI-assisted open-source project.
 
 * **How it's built:** AI tools are used to help speed up Lua boilerplate and implementation. Game mechanics, progression, RPM/KU rules, file structure, 3D models (Blender), and textures (Pixelorama) are designed and managed by hand, and bugs are traced and debugged manually.
-* **Testing:** Releases are tested hands-on in both Mineclonia(mainly) and VoxeLibre across Creative and survival setups (power transfer, fluids/steam, machine interactions, UI, and server logs). Solo testing can still miss multiplayer or edge-case issues, so bug reports and PRs are always welcome.
+- **Testing:** Releases are tested hands-on in Mineclonia across Creative and survival setups (power transfer, fluids/steam, machine interactions, UI, and server logs). Solo testing can still miss multiplayer or edge-case issues, so bug reports and PRs are always welcome.
 * **Maintenance:** Kinetica is my main project and is maintained long-term. As a student, update pace may slow down during exam periods, but the project is not abandoned.
 
 ---
@@ -96,4 +95,4 @@ Kinetica is an actively maintained, AI-assisted open-source project.
 
 ## Bug Reports & Contributing
 
-Found a bug, crash, or multiplayer issue? Please open an issue on [GitHub Issues](https://github.com/itsslikko/kinetica/issues) with your Luanti version, game (Mineclonia/VoxeLibre), and any relevant log output. Pull requests and feedback are welcome.
+Found a bug, crash, or multiplayer issue? Please open an issue on [GitHub Issues](https://github.com/itsslikko/kinetica/issues) with your Luanti version, Mineclonia version, and any relevant log output. Pull requests and feedback are welcome.
