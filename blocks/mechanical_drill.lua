@@ -503,6 +503,14 @@ local SILK_TO_NORMAL_DROPS = {
     ["mcl_core:stone_with_emerald"]          = "mcl_core:emerald",
     ["mcl_core:stone_with_lapis"]            = "mcl_core:lapis 4",
     ["mcl_core:stone_with_redstone"]         = "mcl_redstone:redstone 4",
+    ["mcl_core:stone_with_redstone_lit"]     = "mcl_redstone:redstone 4",
+    ["mcl_deepslate:deepslate_with_diamond"] = "mcl_core:diamond",
+    ["mcl_deepslate:deepslate_with_emerald"] = "mcl_core:emerald",
+    ["mcl_deepslate:deepslate_with_lapis"]   = "mcl_core:lapis 4",
+    ["mcl_deepslate:deepslate_with_redstone"]= "mcl_redstone:redstone 4",
+    ["mcl_deepslate:deepslate_with_redstone_lit"] = "mcl_redstone:redstone 4",
+    ["kinetica:zinc_ore"]                    = "kinetica:raw_zinc",
+    ["kinetica:deepslate_zinc_ore"]          = "kinetica:raw_zinc",
     ["mcl_nether:quartz_ore"]                = "mcl_nether:quartz",
 }
 
@@ -645,7 +653,7 @@ local function fell_whole_tree_with_drill(drill_pos, start_pos, owner)
         local cur_l = leaf_q[lhead]
         lhead = lhead + 1
         if cur_l.dist < CONFIG.TREE_LEAF_RADIUS then
-            for _, d in ipairs(ALL_6_DIRS) do
+            for _, d in ipairs(NEIGHBOR_26) do
                 local np = {x = cur_l.pos.x + d.x, y = cur_l.pos.y + d.y, z = cur_l.pos.z + d.z}
                 local nk = core.hash_node_position(np)
                 if not visited[nk] and is_leaves_or_wart(core.get_node(np).name) then

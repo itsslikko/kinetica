@@ -572,6 +572,20 @@ local function is_replaceable_node(name)
     return (def and def.buildable_to == true) or false
 end
 
+local function is_actor_passthrough(mover_name, target_name)
+    if kinetica.is_mechanical_harvester and kinetica.is_mechanical_harvester(mover_name) then
+        if kinetica.is_harvester_crop and kinetica.is_harvester_crop(target_name) then
+            return true
+        end
+    end
+    if kinetica.is_mechanical_plough and kinetica.is_mechanical_plough(mover_name) then
+        if kinetica.is_plough_clearable and kinetica.is_plough_clearable(target_name) then
+            return true
+        end
+    end
+    return false
+end
+
 local function can_block_be_moved(pos, name, owner)
     if not name or name == "air" or name == "ignore" then return false end
     if kinetica.is_belt and kinetica.is_belt(name) then return false end
@@ -825,7 +839,8 @@ local function collect_contraption_blocks(piston_pos, anchor_pos, move_dir, is_p
         if own_hashes[front_hash] then
             if front_pos.x == piston_pos.x and front_pos.y == piston_pos.y and front_pos.z == piston_pos.z then return {}, false, "Blocked by piston base" end
         else
-            if not is_replaceable_node(raw_get_node(front_pos).name) then
+            local front_name = raw_get_node(front_pos).name
+            if not is_replaceable_node(front_name) and not is_actor_passthrough(cnam, front_name) then
                 if not try_enqueue(front_pos) then return {}, false, "Destination obstructed by immovable block" end
             end
         end
@@ -1096,7 +1111,7 @@ local function shift_entities_with_contraption(positions_list, move_dir)
                 local le = obj:get_luaentity()
                 local is_static_vis = le and (
                     le.name == "kinetica:super_glue_box" or le.name == "kinetica:super_glue_preview" or
-                    le.name == "kinetica:mechanical_drill_bit" or le.name == "kinetica:crushing_wheel_rotor" or le.name == "kinetica:water_wheel_big_mesh" or le.name == "kinetica:mechanical_saw_blade_3d" or le.name == "kinetica:mechanical_saw_shaft_3d" or le.name == "kinetica:mechanical_drill_shaft_3d" or le.name == ROTOR_ENT_NAME
+                    le.name == "kinetica:mechanical_drill_bit" or le.name == "kinetica:crushing_wheel_rotor" or le.name == "kinetica:water_wheel_big_mesh" or le.name == "kinetica:mechanical_saw_blade_3d" or le.name == "kinetica:mechanical_saw_shaft_3d" or le.name == "kinetica:mechanical_drill_shaft_3d" or le.name == "kinetica:harvester_roller_3d" or le.name == "kinetica:deployer_held_item" or le.name == ROTOR_ENT_NAME
                 )
                 if obj:is_player() or (le and not is_static_vis) then
                     local opos = obj:get_pos()
@@ -1119,8 +1134,11 @@ local function move_contraption_cluster(cluster, move_dir)
         local dest = {x = p.x + move_dir.x, y = p.y + move_dir.y, z = p.z + move_dir.z}
         local dhk  = core.hash_node_position(dest)
         if not cluster_set[dhk] then
+            local pnode = raw_get_node(p)
             local dnode = raw_get_node(dest)
-            if not is_replaceable_node(dnode.name) then return false end
+            if not is_replaceable_node(dnode.name) and not is_actor_passthrough(pnode.name, dnode.name) then
+                return false
+            end
         end
     end
 
@@ -1139,10 +1157,17 @@ local function move_contraption_cluster(cluster, move_dir)
         local t_to  = t_run and timer:get_timeout() or 0
         local t_el  = t_run and timer:get_elapsed() or 0
 
+        local prev_stash = nil
+        if meta and meta.fields and meta.fields._stashed_crop and meta.fields._stashed_crop ~= "" then
+            prev_stash = core.deserialize(meta.fields._stashed_crop)
+            meta.fields._stashed_crop = ""
+        end
+
         snapshots[i] = {
             old_pos = {x = p.x, y = p.y, z = p.z}, new_pos = {x = p.x + move_dir.x, y = p.y + move_dir.y, z = p.z + move_dir.z},
             node = {name = node.name, param1 = node.param1, param2 = node.param2}, meta = meta,
             timer_run = t_run, timer_to = t_to, timer_el = t_el,
+            prev_stash = prev_stash,
         }
     end
 
@@ -1157,6 +1182,26 @@ local function move_contraption_cluster(cluster, move_dir)
         end
     end
 
+    -- Pre-process Harvester / Plough pass-through cells BEFORE nodes move (while glued storage is still at old_pos)
+    for _, snap in ipairs(snapshots) do
+        local owner = (snap.meta and snap.meta.fields and snap.meta.fields.owner) or ""
+        if kinetica.is_mechanical_harvester and kinetica.is_mechanical_harvester(snap.node.name) then
+            if kinetica.harvester_process_cell then
+                local next_stash = kinetica.harvester_process_cell(snap.new_pos, snap.old_pos, owner)
+                if next_stash then
+                    snap.meta = snap.meta or {fields = {}, inventory = {}}
+                    snap.meta.fields = snap.meta.fields or {}
+                    snap.meta.fields._stashed_crop = core.serialize(next_stash)
+                end
+            end
+        elseif kinetica.is_mechanical_plough and kinetica.is_mechanical_plough(snap.node.name) then
+            if kinetica.plough_pre_clear_cell then
+                kinetica.plough_pre_clear_cell(snap.new_pos, snap.old_pos, owner, move_dir)
+            end
+        end
+    end
+
+    kinetica._contraption_moving = true
     for _, snap in ipairs(snapshots) do
         local old_hk = core.hash_node_position(snap.old_pos)
         if not dest_set[old_hk] then core.remove_node(snap.old_pos) end
@@ -1174,7 +1219,26 @@ local function move_contraption_cluster(cluster, move_dir)
         end
     end
 
+    -- Restore any stashed immature crops or stage-1 replants into cells vacated by a Harvester
+    for _, snap in ipairs(snapshots) do
+        if type(snap.prev_stash) == "table" and snap.prev_stash.name and core.registered_nodes[snap.prev_stash.name] then
+            if raw_get_node(snap.old_pos).name == "air" then
+                core.set_node(snap.old_pos, snap.prev_stash)
+            end
+        end
+    end
+
+    -- Atomically move 3D Harvester rollers alongside their frames (zero lag / zero detachment!)
+    if kinetica.move_harvester_roller then
+        for _, snap in ipairs(snapshots) do
+            if kinetica.is_mechanical_harvester and kinetica.is_mechanical_harvester(snap.node.name) then
+                kinetica.move_harvester_roller(snap.old_pos, snap.new_pos, snap.node.param2, 1.4)
+            end
+        end
+    end
+
     if kinetica.shift_glue_boxes_in_volume then pcall(kinetica.shift_glue_boxes_in_volume, cluster, move_dir) end
+    kinetica._contraption_moving = false
 
     -- Trigger stationary Redstone Contacts when a moving Contact slides face-to-face with them
     if kinetica.is_redstone_contact and kinetica.check_contraption_contact and kinetica.get_redstone_contact_front_dir then

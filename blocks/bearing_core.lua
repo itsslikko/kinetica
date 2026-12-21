@@ -17,7 +17,8 @@ local CONFIG = {
     -- Universal Rotary Contraption Actor Engine
     ACTOR_TICK_SEC           = 0.10,   -- Responsive 10 Hz actor sweep
     MAX_SUBSTEPS_PER_TICK    = 8,      -- Swept-arc sub-steps so high RPM never skips blocks
-    MAX_TREE_FELL_BLOCKS     = 48,     -- Caps Saw tree-felling per hit for zero lag
+    MAX_TREE_FELL_BLOCKS     = 256,    -- Fells full trees cleanly (zero floating leaves!)
+    TREE_LEAF_RADIUS         = 6,      -- Max canopy distance from trunk
     FEEDER_PLANT_EVERY_CELL  = true,   -- Feeder tills, harvests & plants along its entire sweep
 
     -- Portable Storage Interface (PSI) Docking
@@ -50,6 +51,13 @@ local ALL_6_DIRS = {
     {x =  0, y =  1, z =  0}, {x =  0, y = -1, z =  0},
     {x =  0, y =  0, z =  1}, {x =  0, y =  0, z = -1},
 }
+
+local NEIGHBOR_26 = {}
+for dx = -1, 1 do for dy = -1, 1 do for dz = -1, 1 do
+    if dx ~= 0 or dy ~= 0 or dz ~= 0 then
+        NEIGHBOR_26[#NEIGHBOR_26 + 1] = {x = dx, y = dy, z = dz}
+    end
+end end end
 
 -- ============================================================================
 -- SHARED 3D NODEBOX, TILE ORIENTATION & VERIFIED 6-AXIS ROTATION MATH
@@ -344,6 +352,8 @@ local function greedy_merge_blocks(blocks)
 
     return merged_boxes, singles
 end
+B.build_tiled_face    = build_tiled_face
+B.greedy_merge_blocks = greedy_merge_blocks
 
 -- ============================================================================
 -- UNIVERSAL CONTRAPTION ACTOR DETECTION & INVENTORY HELPERS
@@ -452,14 +462,36 @@ local function is_breakable_by_actor(pos, name, owner)
     return true
 end
 
+local function is_tree_trunk_node(name)
+    if not name or name == "air" or name == "ignore" then return false end
+    if core.get_item_group(name, "tree") > 0 then return true end
+    if string.find(name, "mcl_trees:tree_", 1, true)
+       or string.find(name, "_log", 1, true)
+       or string.find(name, "_trunk", 1, true)
+       or string.find(name, "_bark", 1, true)
+       or string.find(name, "_stem", 1, true)
+       or string.find(name, "_hyphae", 1, true) then
+        return true
+    end
+    if not string.find(name, "muddy", 1, true) and string.find(name, "mangrove_roots", 1, true) then
+        return true
+    end
+    if core.get_item_group(name, "huge_mushroom") > 0 or string.find(name, "mushroom_block", 1, true) then
+        return true
+    end
+    return false
+end
+
+local function is_tree_leaf_node(name)
+    if not name or name == "air" or name == "ignore" then return false end
+    return core.get_item_group(name, "leaves") > 0
+        or string.find(name, "leaves", 1, true) ~= nil
+        or string.find(name, "wart_block", 1, true) ~= nil
+        or string.find(name, "shroomlight", 1, true) ~= nil
+end
+
 local function is_tree_node(name)
-    if not name then return false end
-    return core.get_item_group(name, "tree") > 0
-        or core.get_item_group(name, "leaves") > 0
-        or string.find(name, "mcl_trees:tree_") ~= nil
-        or string.find(name, "mcl_trees:leaves_") ~= nil
-        or string.find(name, "_log") ~= nil
-        or string.find(name, "_trunk") ~= nil
+    return is_tree_trunk_node(name) or is_tree_leaf_node(name)
 end
 
 local function is_mature_crop_or_plant(name)
@@ -510,14 +542,18 @@ end
 
 -- Seed / crop planting map for Mineclonia & MTG
 local SEED_TO_PLANT = {
-    ["mcl_farming:wheat_seeds"]   = {node = "mcl_farming:wheat_1",    needs_farmland = true},
-    ["mcl_farming:carrot_item"]   = {node = "mcl_farming:carrot_1",   needs_farmland = true},
-    ["mcl_farming:potato_item"]   = {node = "mcl_farming:potato_1",   needs_farmland = true},
-    ["mcl_farming:beetroot_seeds"]= {node = "mcl_farming:beetroot_1", needs_farmland = true},
-    ["mcl_farming:melon_seeds"]   = {node = "mcl_farming:melontige_1",needs_farmland = true},
-    ["mcl_farming:pumpkin_seeds"] = {node = "mcl_farming:pumpkin_1",  needs_farmland = true},
-    ["farming:seed_wheat"]        = {node = "farming:wheat_1",        needs_farmland = true},
-    ["farming:seed_cotton"]       = {node = "farming:cotton_1",       needs_farmland = true},
+    ["mcl_farming:wheat_seeds"]       = {node = "mcl_farming:wheat_1",                needs_farmland = true},
+    ["mcl_farming:carrot_item"]       = {node = "mcl_farming:carrot_1",               needs_farmland = true},
+    ["mcl_farming:potato_item"]       = {node = "mcl_farming:potato_1",               needs_farmland = true},
+    ["mcl_farming:beetroot_seeds"]    = {node = "mcl_farming:beetroot_0",             needs_farmland = true},
+    ["mcl_farming:melon_seeds"]       = {node = "mcl_farming:melontige_1",            needs_farmland = true},
+    ["mcl_farming:pumpkin_seeds"]     = {node = "mcl_farming:pumpkin_1",              needs_farmland = true},
+    ["mcl_farming:torchflower_seeds"] = {node = "mcl_farming:torchflower_1",          needs_farmland = true},
+    ["mcl_farming:pitcher_pod"]       = {node = "mcl_farming:pitcher_crop_1",         needs_farmland = true},
+    ["mcl_nether:nether_wart_item"]   = {node = "mcl_nether:nether_wart_0",           needs_farmland = false},
+    ["mcl_sweet_berry:sweet_berries"] = {node = "mcl_sweet_berry:sweet_berry_bush_0", needs_farmland = false},
+    ["farming:seed_wheat"]            = {node = "farming:wheat_1",                    needs_farmland = true},
+    ["farming:seed_cotton"]           = {node = "farming:cotton_1",                   needs_farmland = true},
 }
 
 local function resolve_plant_node(item_name)
@@ -647,7 +683,7 @@ local function take_one_matching_from_contraption(saved_blocks, prefer_block, ma
 end
 
 local function harvest_node_for_contraption(target_pos, target_name, saved_blocks, drop_pos, prefer_block)
-    local tool = is_tree_node(target_name) and "mcl_tools:axe_iron" or "mcl_tools:pick_iron"
+    local tool = is_tree_node(target_name) and "mcl_tools:axe_diamond" or "mcl_tools:pick_diamond"
     local drops = core.get_node_drops(target_name, tool)
     core.remove_node(target_pos)
     local dirty = false
@@ -659,35 +695,99 @@ local function harvest_node_for_contraption(target_pos, target_name, saved_block
     return dirty
 end
 
+-- Two-stage 26-neighbor whole-tree feller: collects all connected trunks first (including diagonals),
+-- then sweeps the entire surrounding leaf canopy so zero floating leaves or stray drops remain!
 local function fell_tree_for_contraption(start_pos, owner, saved_blocks, drop_pos)
-    local visited = { [core.hash_node_position(start_pos)] = true }
-    local queue   = { start_pos }
-    local head    = 1
-    local count   = 0
-    local dirty   = false
+    local start_name = core.get_node(start_pos).name
+    if not is_tree_node(start_name) or not is_breakable_by_actor(start_pos, start_name, owner) then
+        return false, false
+    end
 
-    while head <= #queue and count < CONFIG.MAX_TREE_FELL_BLOCKS do
-        local cur = queue[head]
-        head = head + 1
-        local n = core.get_node(cur)
-        if is_tree_node(n.name) and is_breakable_by_actor(cur, n.name, owner) then
-            if harvest_node_for_contraption(cur, n.name, saved_blocks, drop_pos) then
-                dirty = true
-            end
-            count = count + 1
-            for _, d in ipairs(ALL_6_DIRS) do
-                local np = {x = cur.x + d.x, y = cur.y + d.y, z = cur.z + d.z}
+    local max_blocks = CONFIG.MAX_TREE_FELL_BLOCKS or 256
+    local leaf_rad   = CONFIG.TREE_LEAF_RADIUS or 6
+    local visited    = { [core.hash_node_position(start_pos)] = true }
+    local trunk_q    = {}
+    local leaf_q     = {}
+    local dirty      = false
+    local felled     = 0
+
+    if is_tree_trunk_node(start_name) then
+        trunk_q[1] = start_pos
+    else
+        leaf_q[1] = {pos = start_pos, dist = 1}
+    end
+
+    -- Stage 1: Flood all connected trunk / branch logs (26-neighbor)
+    local thead = 1
+    while thead <= #trunk_q and #trunk_q < max_blocks do
+        local cur = trunk_q[thead]
+        thead = thead + 1
+        for _, d in ipairs(NEIGHBOR_26) do
+            local np = {x = cur.x + d.x, y = cur.y + d.y, z = cur.z + d.z}
+            if np.y >= start_pos.y then
                 local nh = core.hash_node_position(np)
                 if not visited[nh] then
-                    visited[nh] = true
-                    if is_tree_node(core.get_node(np).name) then
-                        queue[#queue + 1] = np
+                    local nn = core.get_node(np).name
+                    if is_tree_trunk_node(nn) and is_breakable_by_actor(np, nn, owner) then
+                        visited[nh] = true
+                        trunk_q[#trunk_q + 1] = np
                     end
                 end
             end
         end
     end
-    return dirty, count > 0
+
+    -- Seed leaf canopy from every trunk block (26-neighbor)
+    for _, tpos in ipairs(trunk_q) do
+        for _, d in ipairs(NEIGHBOR_26) do
+            local lp = {x = tpos.x + d.x, y = tpos.y + d.y, z = tpos.z + d.z}
+            local lh = core.hash_node_position(lp)
+            if not visited[lh] then
+                local ln = core.get_node(lp).name
+                if is_tree_leaf_node(ln) and is_breakable_by_actor(lp, ln, owner) then
+                    visited[lh] = true
+                    leaf_q[#leaf_q + 1] = {pos = lp, dist = 1}
+                end
+            end
+        end
+    end
+
+    -- Stage 2: Flood leaf canopy (26-neighbor up to leaf_rad)
+    local lhead = 1
+    while lhead <= #leaf_q and (#trunk_q + #leaf_q) < (max_blocks * 2) do
+        local cur_l = leaf_q[lhead]
+        lhead = lhead + 1
+        if cur_l.dist < leaf_rad then
+            for _, d in ipairs(NEIGHBOR_26) do
+                local np = {x = cur_l.pos.x + d.x, y = cur_l.pos.y + d.y, z = cur_l.pos.z + d.z}
+                local nh = core.hash_node_position(np)
+                if not visited[nh] then
+                    local nn = core.get_node(np).name
+                    if is_tree_leaf_node(nn) and is_breakable_by_actor(np, nn, owner) then
+                        visited[nh] = true
+                        leaf_q[#leaf_q + 1] = {pos = np, dist = cur_l.dist + 1}
+                    end
+                end
+            end
+        end
+    end
+
+    for _, tpos in ipairs(trunk_q) do
+        local tn = core.get_node(tpos).name
+        if is_tree_node(tn) and is_breakable_by_actor(tpos, tn, owner) then
+            if harvest_node_for_contraption(tpos, tn, saved_blocks, drop_pos) then dirty = true end
+            felled = felled + 1
+        end
+    end
+    for _, linfo in ipairs(leaf_q) do
+        local ln = core.get_node(linfo.pos).name
+        if is_tree_node(ln) and is_breakable_by_actor(linfo.pos, ln, owner) then
+            if harvest_node_for_contraption(linfo.pos, ln, saved_blocks, drop_pos) then dirty = true end
+            felled = felled + 1
+        end
+    end
+
+    return dirty, felled > 0
 end
 
 -- Computes rotated front vector of an actor block based on its param2 and current pivot angle
@@ -815,24 +915,61 @@ local function run_single_actor_at(self, act, bpos, wpos, angle)
         end
 
     elseif kind == "deployer" then
-        local fdir = get_rotated_actor_front(act, self.axis, angle)
-        local target_pos = is_replaceable_pos(wpos) and wpos or {x = wpos.x + fdir.x, y = wpos.y + fdir.y, z = wpos.z + fdir.z}
-        if is_replaceable_pos(target_pos) and not (owner ~= "" and owner ~= "$unknown" and core.is_protected(target_pos, owner)) then
-            local below_n = core.get_node({x = target_pos.x, y = target_pos.y - 1, z = target_pos.z}).name
-            local on_farmland = is_farmland_node(below_n)
-            local on_dirt     = is_plantable_dirt(below_n)
-            local placed_item = take_one_matching_from_contraption(self.saved_blocks, act.block, function(iname)
-                local pnode, needs_farm = resolve_plant_node(iname)
-                if pnode then
-                    return on_dirt and ((not needs_farm) or on_farmland)
+        local fdir       = get_rotated_actor_front(act, self.axis, angle)
+        local fields     = (act.block and act.block.meta and act.block.meta.fields) or {}
+        local dep_mode   = tonumber(fields.deployer_mode) or 0
+        local filter_itm = fields.filter_item or ""
+        local target_pos = {x = wpos.x + fdir.x, y = wpos.y + fdir.y, z = wpos.z + fdir.z}
+
+        if dep_mode == 1 then
+            -- Attack Mode (Clenched Fist): punch mobs in front of the Deployer
+            for _, obj in ipairs(core.get_objects_inside_radius(target_pos, 1.15)) do
+                if not obj:is_player() then
+                    local le = obj:get_luaentity()
+                    if le and le.name and string.sub(le.name, 1, 10) ~= "__builtin:" and string.sub(le.name, 1, 9) ~= "kinetica:"
+                       and (le.is_mob or le._cmi_is_mob or le.health) then
+                        pcall(function()
+                            obj:punch(self.object, 1.0, {full_punch_interval = 1.0, damage_groups = {fleshy = 4}}, fdir)
+                        end)
+                        acted = true
+                    end
                 end
-                return core.registered_nodes[iname] ~= nil
-            end)
-            if placed_item then
-                local pnode = resolve_plant_node(placed_item)
-                core.set_node(target_pos, {name = pnode or placed_item})
-                dirty = true
-                acted = true
+            end
+        else
+            -- Use Mode (Pointing Hand): target 1 block in front (or 2 blocks down if overhead above farmland)
+            local cand = target_pos
+            if fdir.y == -1 and is_replaceable_pos(cand) then
+                local b1 = core.get_node({x = cand.x, y = cand.y - 1, z = cand.z}).name
+                if b1 == "air" then
+                    local cand2 = {x = cand.x, y = cand.y - 1, z = cand.z}
+                    if is_replaceable_pos(cand2) then
+                        cand = cand2
+                    end
+                end
+            end
+            if is_replaceable_pos(cand) and not (owner ~= "" and owner ~= "$unknown" and core.is_protected(cand, owner)) then
+                local below_n     = core.get_node({x = cand.x, y = cand.y - 1, z = cand.z}).name
+                local on_farmland = is_farmland_node(below_n)
+                local on_dirt     = is_plantable_dirt(below_n) or (below_n == "mcl_nether:soul_sand") or (below_n == "mcl_blackstone:soul_soil")
+                local placed_item = take_one_matching_from_contraption(self.saved_blocks, act.block, function(iname)
+                    if filter_itm ~= "" and iname ~= filter_itm then return false end
+                    local pnode, needs_farm = resolve_plant_node(iname)
+                    if pnode then
+                        if iname == "mcl_nether:nether_wart_item" then
+                            return below_n == "mcl_nether:soul_sand" or below_n == "mcl_blackstone:soul_soil"
+                        end
+                        return on_dirt and ((not needs_farm) or on_farmland)
+                    end
+                    return core.registered_nodes[iname] ~= nil
+                end)
+                if placed_item then
+                    local pnode = resolve_plant_node(placed_item)
+                    local pname = pnode or placed_item
+                    local pdef  = core.registered_nodes[pname]
+                    core.set_node(cand, {name = pname, param2 = (pdef and pdef.place_param2) or 0})
+                    dirty = true
+                    acted = true
+                end
             end
         end
 
@@ -990,6 +1127,11 @@ local function spawn_psi_dock_particles(p1, p2)
         glow = 10, texture = "mcl_particles_smoke.png^[colorize:#00E676:180",
     })
 end
+B.run_single_actor_at                = run_single_actor_at
+B.is_psi_node                        = is_psi_node
+B.find_nearby_static_psi             = find_nearby_static_psi
+B.transfer_contraption_to_static_psi = transfer_contraption_to_static_psi
+B.spawn_psi_dock_particles           = spawn_psi_dock_particles
 
 -- ============================================================================
 
@@ -1155,6 +1297,7 @@ function B.clear_entities(pos)
             le.name == "kinetica:bearing_pivot"
             or le.name == "kinetica:bearing_block_visual"
             or le.name == "kinetica:bearing_merged_visual"
+            or le.name == "kinetica:bearing_harvester_roller"
             or le.name == "kinetica:windmill_pivot"
             or le.name == "kinetica:windmill_block_visual"
         ) then
@@ -1184,6 +1327,7 @@ function B.spawn_contraption(pos, axis, target_speed_rad, blocks, opts)
     local ple = pivot:get_luaentity()
     local angle = opts.initial_angle or 0
     local child_entries = {}
+    local spinning_rollers = {}
     local actors = {}
     local psi_ports = {}
     local contacts = {}
@@ -1243,10 +1387,18 @@ function B.spawn_contraption(pos, axis, target_speed_rad, blocks, opts)
 
     for _, b in ipairs(single_blocks) do
         local vis_name = b.name
-        if is_actor_drill(b.name) then
-            vis_name = "kinetica:mechanical_drill"
-        elseif is_actor_saw(b.name) then
-            vis_name = "kinetica:mechanical_saw"
+        local is_harv  = (kinetica.is_mechanical_harvester and kinetica.is_mechanical_harvester(b.name)) or false
+        local is_saw   = is_actor_saw(b.name)
+        local is_drill = is_actor_drill(b.name)
+        if is_drill then
+            vis_name = core.registered_nodes["kinetica:mechanical_drill_casing"] and "kinetica:mechanical_drill_casing" or "kinetica:mechanical_drill"
+        elseif is_saw then
+            vis_name = core.registered_nodes["kinetica:mechanical_saw_casing"] and "kinetica:mechanical_saw_casing" or "kinetica:mechanical_saw"
+        elseif is_harv then
+            vis_name = "kinetica:mechanical_harvester_frame"
+        elseif is_actor_deployer(b.name) then
+            local dmode = tonumber(b.meta and b.meta.fields and b.meta.fields.deployer_mode) or 0
+            vis_name = (dmode == 1 and core.registered_nodes["kinetica:deployer_attack"]) and "kinetica:deployer_attack" or "kinetica:deployer"
         end
         local child = core.add_entity(pos, "kinetica:bearing_block_visual", vis_name)
         if child then
@@ -1266,7 +1418,11 @@ function B.spawn_contraption(pos, axis, target_speed_rad, blocks, opts)
                 props.selectionbox = {-0.5, -0.5, -0.5, 0.5, 0.1, 0.5}
             end
             child:set_properties(props)
-            local child_euler = kinetica.api.math.facedir_to_euler(b.param2)
+            local bdef = core.registered_nodes[b.name]
+            local pt2  = bdef and bdef.paramtype2
+            local child_euler = (pt2 == "facedir" or pt2 == "colorfacedir")
+                and kinetica.api.math.facedir_to_euler(b.param2)
+                or  {x = 0, y = 0, z = 0}
             child:set_attach(
                 pivot,
                 "",
@@ -1274,6 +1430,107 @@ function B.spawn_contraption(pos, axis, target_speed_rad, blocks, opts)
                 child_euler
             )
             child_entries[#child_entries + 1] = {obj = child}
+        end
+        if is_harv then
+            local hb = core.facedir_to_dir((b.param2 or 0) % 4) or {x = 0, y = 0, z = 1}
+            local hf = {x = -hb.x, y = 0, z = -hb.z}
+            local r_axis = (hf.z ~= 0) and "X" or "Z"
+            local r_sign = (hf.z < 0 or hf.x > 0) and 1 or -1
+            local r_mesh = (r_axis == "X") and "kinetica_harvester_roller_x.obj" or "kinetica_harvester_roller_z.obj"
+            local attach_pos = {
+                x = (b.rel.x + hf.x * 0.19) * 10,
+                y = (b.rel.y - 0.09) * 10,
+                z = (b.rel.z + hf.z * 0.19) * 10,
+            }
+            local roller = core.add_entity(pos, "kinetica:bearing_harvester_roller")
+            if roller then
+                local rle = roller:get_luaentity()
+                if rle then
+                    rle.bearing_pos = vector.new(pos.x, pos.y, pos.z)
+                    rle.parent_obj  = pivot
+                end
+                roller:set_properties({
+                    mesh        = r_mesh,
+                    textures    = {"kinetica_harvester.png"},
+                    visual_size = {x = 10, y = 10, z = 10},
+                })
+                roller:set_attach(pivot, "", attach_pos, {x = 0, y = 0, z = 0})
+                child_entries[#child_entries + 1] = {obj = roller}
+                spinning_rollers[#spinning_rollers + 1] = {
+                    obj        = roller,
+                    attach_pos = attach_pos,
+                    axis       = r_axis,
+                    sign       = r_sign,
+                    speed_mult = 1.0,
+                }
+            end
+        elseif is_saw then
+            local axd     = math.floor(((b.param2 or 0) % 24) / 4)
+            local bdir    = AXISDIR_TO_UP[axd] or AXISDIR_TO_UP[0]
+            local is_vert = (bdir.y ~= 0)
+            local s_mesh  = is_vert and "kinetica_saw_blade_vert.obj" or "kinetica_saw_blade_horiz.obj"
+            local s_axis  = is_vert and "Z" or "Y"
+            local attach_pos = {
+                x = (b.rel.x + bdir.x * 0.05) * 10,
+                y = (b.rel.y + bdir.y * 0.05) * 10,
+                z = (b.rel.z + bdir.z * 0.05) * 10,
+            }
+            local blade = core.add_entity(pos, "kinetica:bearing_harvester_roller")
+            if blade then
+                local ble = blade:get_luaentity()
+                if ble then
+                    ble.bearing_pos = vector.new(pos.x, pos.y, pos.z)
+                    ble.parent_obj  = pivot
+                end
+                blade:set_properties({
+                    mesh        = s_mesh,
+                    textures    = {"kinetica_saw_blade.png"},
+                    visual_size = {x = 10, y = 10, z = 10},
+                })
+                blade:set_attach(pivot, "", attach_pos, {x = 0, y = 0, z = 0})
+                child_entries[#child_entries + 1] = {obj = blade}
+                spinning_rollers[#spinning_rollers + 1] = {
+                    obj        = blade,
+                    attach_pos = attach_pos,
+                    axis       = s_axis,
+                    sign       = 1,
+                    speed_mult = 1.8,
+                }
+            end
+        elseif is_drill then
+            local axd  = math.floor(((b.param2 or 0) % 24) / 4)
+            local ddir = AXISDIR_TO_UP[axd] or AXISDIR_TO_UP[0]
+            local d_mesh, d_axis, d_sign
+            if ddir.y > 0 then d_mesh, d_axis, d_sign = "kinetica_drill_cone_up.obj", "Y", 1
+            elseif ddir.y < 0 then d_mesh, d_axis, d_sign = "kinetica_drill_cone_down.obj", "Y", -1
+            elseif ddir.z > 0 then d_mesh, d_axis, d_sign = "kinetica_drill_cone_north.obj", "Z", 1
+            elseif ddir.z < 0 then d_mesh, d_axis, d_sign = "kinetica_drill_cone_south.obj", "Z", -1
+            elseif ddir.x > 0 then d_mesh, d_axis, d_sign = "kinetica_drill_cone_east.obj", "X", 1
+            else d_mesh, d_axis, d_sign = "kinetica_drill_cone_west.obj", "X", -1 end
+
+            local attach_pos = {x = b.rel.x * 10, y = b.rel.y * 10, z = b.rel.z * 10}
+            local cone = core.add_entity(pos, "kinetica:bearing_harvester_roller")
+            if cone then
+                local cle = cone:get_luaentity()
+                if cle then
+                    cle.bearing_pos = vector.new(pos.x, pos.y, pos.z)
+                    cle.parent_obj  = pivot
+                end
+                cone:set_properties({
+                    mesh        = d_mesh,
+                    textures    = {"kinetica_drill_head.png"},
+                    visual_size = {x = 10, y = 10, z = 10},
+                })
+                cone:set_attach(pivot, "", attach_pos, {x = 0, y = 0, z = 0})
+                child_entries[#child_entries + 1] = {obj = cone}
+                spinning_rollers[#spinning_rollers + 1] = {
+                    obj        = cone,
+                    attach_pos = attach_pos,
+                    axis       = d_axis,
+                    sign       = d_sign,
+                    speed_mult = 1.6,
+                }
+            end
         end
     end
 
@@ -1288,6 +1545,9 @@ function B.spawn_contraption(pos, axis, target_speed_rad, blocks, opts)
         ple.last_actor_angle = angle
         ple.max_actor_radius = max_actor_radius
         ple.child_entries    = child_entries
+        ple.spinning_rollers = spinning_rollers
+        ple._roller_angle    = 0
+        ple._roller_acc      = 0
         ple.assembled_key    = opts.assembled_key or "bearing_assembled"
         ple.blocks_key       = opts.blocks_key or "bearing_blocks"
         ple.enable_actors    = (opts.enable_actors == true)
@@ -1374,6 +1634,35 @@ core.register_entity("kinetica:bearing_block_visual", {
         if not self.is_seat or not self.seat_rel or not self.parent_obj then return end
         if not clicker or not clicker:is_player() then return end
         B.seat_player_on_pivot(self.parent_obj, clicker, self.seat_rel, self.seat_key)
+    end,
+})
+
+core.register_entity("kinetica:bearing_harvester_roller", {
+    initial_properties = {
+        physical             = false,
+        collide_with_objects = false,
+        pointable            = false,
+        visual               = "mesh",
+        mesh                 = "kinetica_harvester_roller_x.obj",
+        textures             = {"kinetica_harvester.png"},
+        visual_size          = {x = 10, y = 10, z = 10},
+        backface_culling     = false,
+        static_save          = false,
+        shaded               = true,
+    },
+    on_activate = function(self)
+        self.object:set_armor_groups({immortal = 1})
+        self._watchdog = 0
+    end,
+    on_step = function(self, dtime)
+        self._watchdog = (self._watchdog or 0) + dtime
+        if self._watchdog >= 0.6 then
+            self._watchdog = 0
+            if not self.parent_obj or not self.parent_obj:get_luaentity() then
+                self.object:set_detach()
+                self.object:remove()
+            end
+        end
     end,
 })
 
@@ -1465,6 +1754,29 @@ core.register_entity("kinetica:bearing_pivot", {
         if math.abs(cur) > 1e-4 then
             self.angle = prev_angle + (cur * dt)
             self.object:set_rotation(B.get_axis_euler_rotation(self.axis, self.angle))
+            if self.spinning_rollers and #self.spinning_rollers > 0 then
+                self._roller_acc = (self._roller_acc or 0) + dtime
+                if self._roller_acc >= 0.05 then
+                    local rdt = self._roller_acc
+                    self._roller_acc = 0
+                    self._roller_angle = ((self._roller_angle or 0) + 420.0 * rdt) % 360.0
+                    local a_deg = self._roller_angle
+                    for _, rr in ipairs(self.spinning_rollers) do
+                        if rr.obj and rr.obj:get_luaentity() then
+                            local ang = (a_deg * (rr.speed_mult or 1.0) * (rr.sign or 1)) % 360.0
+                            local rot
+                            if rr.axis == "X" then
+                                rot = {x = ang, y = 0, z = 0}
+                            elseif rr.axis == "Y" then
+                                rot = {x = 0, y = ang, z = 0}
+                            else
+                                rot = {x = 0, y = 0, z = ang}
+                            end
+                            rr.obj:set_attach(self.object, "", rr.attach_pos, rot)
+                        end
+                    end
+                end
+            end
         end
 
         -- Universal Swept-Arc Actor + PSI Docking Tick
@@ -1616,8 +1928,35 @@ core.register_entity("kinetica:bearing_pivot", {
             self.angle = self.angle + (math.pi * 20)
             self.last_actor_angle = (self.last_actor_angle or self.angle) + (math.pi * 20)
         end
+
+        -- Persist angle periodically so logout/relog never snaps back to 0 degrees
+        self._save_ang_acc = (self._save_ang_acc or 0) + dtime
+        if self._save_ang_acc >= 0.5 then
+            self._save_ang_acc = 0
+            local bmeta = core.get_meta(bpos)
+            if bmeta:get_int(self.assembled_key or "bearing_assembled") == 1 then
+                bmeta:set_float("bearing_angle", self.angle or 0)
+            end
+        end
     end,
 })
+
+core.register_on_shutdown(function()
+    for _, pivot in pairs(active_pivots_by_hash) do
+        if pivot and pivot:get_luaentity() then
+            local ple = pivot:get_luaentity()
+            if ple.bearing_pos then
+                local bmeta = core.get_meta(ple.bearing_pos)
+                if bmeta:get_int(ple.assembled_key or "bearing_assembled") == 1 then
+                    bmeta:set_float("bearing_angle", ple.angle or 0)
+                    if ple.blocks_key and ple.saved_blocks then
+                        bmeta:set_string(ple.blocks_key, core.serialize(ple.saved_blocks))
+                    end
+                end
+            end
+        end
+    end
+end)
 
 function B.place_back_contraption(pos, front_axis, cur_angle, saved_blocks, saved_glues, drop_all_on_dig)
     local quarter_steps = math.floor((cur_angle / (math.pi * 0.5)) + 0.5) % 4
@@ -1647,6 +1986,7 @@ function B.place_back_contraption(pos, front_axis, cur_angle, saved_blocks, save
 
     B.clear_entities(pos)
 
+    kinetica._contraption_moving = true
     for _, b in ipairs(saved_blocks or {}) do
         local rot_rel    = B.rotate_rel_pos_steps(b.rel, front_axis, quarter_steps)
         local target_pos = vector.add(pos, rot_rel)
@@ -1666,8 +2006,18 @@ function B.place_back_contraption(pos, front_axis, cur_angle, saved_blocks, save
         else
             local existing = core.get_node(target_pos)
             local edef     = core.registered_nodes[existing.name]
-            if existing.name == "air" or (edef and edef.buildable_to) then
-                local final_p2 = kinetica.api.math.rotate_facedir(b.param2, front_axis, quarter_steps)
+            local is_soft_plant = (edef and edef.walkable == false and (not edef.liquidtype or edef.liquidtype == "none"))
+                or (kinetica.is_harvester_crop and kinetica.is_harvester_crop(existing.name))
+            if existing.name == "air" or (edef and edef.buildable_to) or is_soft_plant then
+                if existing.name ~= "air" and is_soft_plant then
+                    core.remove_node(target_pos)
+                end
+                local bdef = core.registered_nodes[b.name]
+                local pt2  = bdef and bdef.paramtype2
+                local final_p2 = b.param2 or 0
+                if pt2 == "facedir" or pt2 == "colorfacedir" then
+                    final_p2 = kinetica.api.math.rotate_facedir(final_p2, front_axis, quarter_steps)
+                end
                 core.set_node(target_pos, {name = b.name, param2 = final_p2})
                 if b.meta and type(b.meta) == "table" then
                     core.get_meta(target_pos):from_table(b.meta)
@@ -1675,7 +2025,9 @@ function B.place_back_contraption(pos, front_axis, cur_angle, saved_blocks, save
                     if nt and not nt:is_started() then nt:start(0.25) end
                 end
             else
-                core.add_item(pos, b.name)
+                local bdef = core.registered_nodes[b.name]
+                local drop_itm = (bdef and type(bdef.drop) == "string" and bdef.drop ~= "") and bdef.drop or b.name
+                core.add_item({x = pos.x, y = pos.y + 1, z = pos.z}, drop_itm)
             end
         end
     end
@@ -1693,6 +2045,7 @@ function B.place_back_contraption(pos, front_axis, cur_angle, saved_blocks, save
             end
         end
     end
+    kinetica._contraption_moving = false
 
     -- Re-seat riders onto their rotated parked cushions (or place safely if dug)
     for _, rider in ipairs(parked_riders) do

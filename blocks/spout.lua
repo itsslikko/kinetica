@@ -99,7 +99,7 @@ local function clean_item_label(item_name)
     return line
 end
 
-local function get_spout_recipe(item_name, fluid_id, avail_ml)
+local function get_spout_recipe(item_name, fluid_id, avail_ml, stack)
     if not item_name or item_name == "" or not fluid_id or fluid_id == "" or fluid_id == "none" then
         return nil
     end
@@ -107,7 +107,27 @@ local function get_spout_recipe(item_name, fluid_id, avail_ml)
         and kinetica.api.recipes.spouting[item_name]
     if not by_item then return nil end
     local rec = by_item[fluid_id]
-    if rec and (avail_ml or 0) >= (rec.amount or 1) then
+    if not rec then return nil end
+
+    -- Optional wear-aware refill support (e.g. topping up a partially used Zipline Motor)
+    if rec.require_wear then
+        local wear = stack and stack:get_wear() or 0
+        if wear <= 0 then return nil end
+        local full_amt = rec.amount or 1000
+        local need_amt = rec.proportional_wear
+            and math.max(50, math.min(full_amt, math.ceil((wear / 65535) * full_amt)))
+            or full_amt
+        if (avail_ml or 0) >= need_amt then
+            return {
+                output = rec.output,
+                amount = need_amt,
+                time   = rec.time,
+            }
+        end
+        return nil
+    end
+
+    if (avail_ml or 0) >= (rec.amount or 1) then
         return rec
     end
     return nil
@@ -507,7 +527,7 @@ local function spout_on_timer(pos, elapsed)
                     for slot = 1, binv:get_size(lname) do
                         local st = binv:get_stack(lname, slot)
                         if not st:is_empty() then
-                            local rec = get_spout_recipe(st:get_name(), ftype, amount)
+                            local rec = get_spout_recipe(st:get_name(), ftype, amount, st)
                             if rec then
                                 found_kind, found_pos, found_dy = "depot", bpos, dy
                                 found_stack, found_recipe, found_list, found_slot = st, rec, lname, slot
@@ -525,7 +545,7 @@ local function spout_on_timer(pos, elapsed)
             local le = obj:get_luaentity()
             if le and le.name == "__builtin:item" and le.itemstring and le.itemstring ~= "" then
                 local st  = ItemStack(le.itemstring)
-                local rec = (not st:is_empty()) and get_spout_recipe(st:get_name(), ftype, amount) or nil
+                local rec = (not st:is_empty()) and get_spout_recipe(st:get_name(), ftype, amount, st) or nil
                 if rec then
                     found_kind, found_pos, found_dy = "entity", bpos, dy
                     found_obj, found_ent, found_stack, found_recipe = obj, le, st, rec

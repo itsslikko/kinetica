@@ -244,6 +244,44 @@ function kinetica.check_contraption_contact(moving_pos, moving_front_dir)
     return false
 end
 
+
+-- External Redstone input detection (e.g. Hallway Button -> turns Contact ON & summons Elevator!)
+local RC_ALL_DIRS = {
+    {x =  1, y =  0, z =  0}, {x = -1, y =  0, z =  0},
+    {x =  0, y =  1, z =  0}, {x =  0, y = -1, z =  0},
+    {x =  0, y =  0, z =  1}, {x =  0, y =  0, z = -1},
+}
+
+function kinetica.on_redstone_contact_ext_signal(pos)
+    local p = vector.new(pos.x, pos.y, pos.z)
+    core.after(0, function()
+        local node = core.get_node(p)
+        if node.name ~= OFF_NAME then return end
+        local fdir = get_front_dir(node.param2)
+        local powered = false
+        for _, d in ipairs(RC_ALL_DIRS) do
+            if not (d.x == fdir.x and d.y == fdir.y and d.z == fdir.z) then
+                if RS and RS.get_power_from_dir then
+                    if RS.get_power_from_dir(p, d) > 0 then powered = true; break end
+                elseif mcl_redstone and mcl_redstone.get_power then
+                    local ok, v = pcall(mcl_redstone.get_power, p, vector.new(d.x, d.y, d.z))
+                    if ok and type(v) == "number" and v > 0 then powered = true; break end
+                end
+            end
+        end
+        if powered then
+            kinetica.trigger_redstone_contact(p, 0.5)
+            if kinetica.on_redstone_contact_powered then
+                kinetica.on_redstone_contact_powered(p)
+            end
+        end
+    end)
+end
+
+if RS and RS.register_consumer then
+    RS.register_consumer(kinetica.is_redstone_contact, kinetica.on_redstone_contact_ext_signal)
+end
+
 local function contact_timer(pos, elapsed)
     local node = core.get_node(pos)
     if not kinetica.is_redstone_contact(node.name) then return false end
@@ -547,6 +585,7 @@ local function register_contact_node(node_name, is_on)
                 local f = get_front_dir(node.param2)
                 return not (dir.x == f.x and dir.y == f.y and dir.z == f.z)
             end,
+            update = (not is_on) and function(pos) kinetica.on_redstone_contact_ext_signal(pos) end or nil,
             get_power = function(node, dir)
                 if not is_on then return 0, false end
                 if dir then

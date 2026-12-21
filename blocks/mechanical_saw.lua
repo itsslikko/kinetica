@@ -673,7 +673,7 @@ local function fell_whole_tree(saw_pos, start_pos, owner)
         local cur_l = leaf_q[lhead]
         lhead = lhead + 1
         if cur_l.dist < CONFIG.TREE_LEAF_RADIUS then
-            for _, d in ipairs(ALL_6_DIRS) do
+            for _, d in ipairs(NEIGHBOR_26) do
                 local np = {x = cur_l.pos.x + d.x, y = cur_l.pos.y + d.y, z = cur_l.pos.z + d.z}
                 local nk = core.hash_node_position(np)
                 if not visited[nk] and is_leaves_or_wart(core.get_node(np).name) then

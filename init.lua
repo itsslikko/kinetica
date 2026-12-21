@@ -61,7 +61,6 @@ dofile(modpath .. "/blocks/water_wheel.lua")
 dofile(modpath .. "/blocks/chain_drive.lua")
 dofile(modpath .. "/blocks/mechanical_piston.lua")
 dofile(modpath .. "/blocks/mechanical_saw.lua")
-dofile(modpath .. "/blocks/feeder.lua")
 dofile(modpath .. "/blocks/belt.lua")
 dofile(modpath .. "/blocks/escalator.lua")
 dofile(modpath .. "/blocks/chute.lua")
@@ -106,4 +105,32 @@ dofile(modpath .. "/blocks/powered_latch.lua")
 dofile(modpath .. "/blocks/pulse_relay.lua")
 dofile(modpath .. "/blocks/sequenced_gearshift.lua")
 dofile(modpath .. "/blocks/rose_quartz_lamp.lua")
+dofile(modpath .. "/blocks/sliding_doors.lua")
+dofile(modpath .. "/blocks/ropes.lua")
+dofile(modpath .. "/blocks/rope_pulley.lua")
+dofile(modpath .. "/blocks/harvester_plough.lua")
+dofile(modpath .. "/blocks/cart_assembler.lua")
+dofile(modpath .. "/blocks/gauges.lua")
+dofile(modpath .. "/blocks/wrench.lua")
 dofile(modpath .. "/guide.lua")
+
+-- 4. Clean Inventory Tooltips: Show ONLY the clean block/item name (full docs live in the Engineering Guide!)
+core.register_on_mods_loaded(function()
+    for name, def in pairs(core.registered_items) do
+        if string.sub(name, 1, 9) == "kinetica:" and type(def.description) == "string" and def.description ~= "" then
+            local first_line = string.match(def.description, "^([^\r\n]+)") or def.description
+            local clean = first_line
+            local base, paren = string.match(first_line, "^(.-)%s+%(([^)]+)%)%s*$")
+            if base and paren and (#paren > 8 or string.find(paren, "|", 1, true)) then
+                clean = base
+            end
+            clean = string.gsub(clean, "%s+$", "")
+            if clean ~= "" and clean ~= def.description then
+                core.override_item(name, {
+                    description       = clean,
+                    short_description = clean,
+                })
+            end
+        end
+    end
+end)

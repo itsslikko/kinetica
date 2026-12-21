@@ -17,8 +17,8 @@ local CONFIG = {
     HOLD_VIEW_DISTANCE    = 48,
     PREVIEW_RAY_DISTANCE  = 7.0,
     PREVIEW_AIR_DISTANCE  = 4.5,
-    GLUE_COLOR            = "FF00E677",
-    PREVIEW_VALID_COLOR   = "FF00E677",
+    GLUE_COLOR            = "#00E676",
+    PREVIEW_VALID_COLOR   = "#00E676",
     PREVIEW_INVALID_COLOR = "#FF5252",
     TEX_CUSTOM_GLUE_ICON  = "kinetica_super_glue.png",
     TEX_CUSTOM_GLUE_BOX   = "kinetica_super_glue_box.png",
@@ -682,39 +682,11 @@ core.register_entity(GLUE_ENTITY_NAME, {
         if kinetica.api and kinetica.api.contraptions then kinetica.api.contraptions.active_glue_boxes[self] = nil end
     end,
     on_step = function(self, dtime)
-        -- 1. High-frequency shift tracking when pushed/pulled by a Piston
-        self._move_timer = (self._move_timer or 0) + dtime
-        if self._move_timer >= 0.05 then
-            self._move_timer = 0
-            if self.minp and self.maxp then
-                if self.anchor_pos and self.anchor_name then
-                    local current = core.get_node(self.anchor_pos).name
-                    if current ~= self.anchor_name then
-                        local shifted = false
-                        for _, d in ipairs(ALL_6_DIRS) do
-                            local cand_name = core.get_node(vector.add(self.anchor_pos, d)).name
-                            if cand_name == self.anchor_name or (string.sub(cand_name, 1, 9) == "kinetica:" and string.sub(self.anchor_name, 1, 9) == "kinetica:") then
-                                self.anchor_pos = vector.add(self.anchor_pos, d)
-                                self.anchor_name = cand_name
-                                self.minp = vector.add(self.minp, d)
-                                self.maxp = vector.add(self.maxp, d)
-                                apply_glue_box_visuals(self)
-                                update_glue_box_parent_power(self)
-                                shifted = true
-                                break
-                            end
-                        end
-                        if not shifted then
-                            self.anchor_pos, self.anchor_name = get_first_solid(self.minp, self.maxp)
-                        end
-                    end
-                else
-                    self.anchor_pos, self.anchor_name = get_first_solid(self.minp, self.maxp)
-                end
-            end
-        end
+        -- Contraption movers (Pistons, Bearings, Pulleys) are the single source of truth
+        -- for moving/rotating Super Glue boxes; never guess-shift from on_step!
+        if kinetica._contraption_moving then return end
 
-        -- 2. Parent Contraption Power & KU Load Sync
+        -- 1. Parent Contraption Power & KU Load Sync
         self._power_timer = (self._power_timer or 0) + dtime
         if self._power_timer >= (CONFIG.POWER_TICK_SEC or 0.20) then
             self._power_timer = 0
@@ -723,7 +695,7 @@ core.register_entity(GLUE_ENTITY_NAME, {
             end
         end
 
-        -- 3. Visibility & Empty checks
+        -- 2. Visibility & Empty checks
         self._vis_timer = (self._vis_timer or 0) + dtime
         if self._vis_timer < CONFIG.VISIBILITY_CHECK_SEC then return end
         local dt = self._vis_timer
@@ -739,7 +711,7 @@ core.register_entity(GLUE_ENTITY_NAME, {
         self._empty_check = (self._empty_check or 0) + dt
         if self._empty_check >= 0.60 then
             self._empty_check = 0
-            if not has_any_solid_block_in_bounds(self.minp, self.maxp) then
+            if not kinetica._contraption_moving and not has_any_solid_block_in_bounds(self.minp, self.maxp) then
                 destroy_glue_box(self, nil, nil)
                 return
             end
@@ -752,6 +724,7 @@ core.register_entity(GLUE_ENTITY_NAME, {
 })
 
 core.register_on_dignode(function(pos)
+    if kinetica._contraption_moving then return end
     if kinetica.api and kinetica.api.contraptions and kinetica.api.contraptions.active_glue_boxes then
         for self, _ in pairs(kinetica.api.contraptions.active_glue_boxes) do
             if self.object and self.object:get_luaentity() and self.minp and self.maxp then
@@ -854,20 +827,61 @@ core.register_on_leaveplayer(function(player)
     remove_player_preview(pname)
 end)
 
+
+-- Atomically shifts every Super Glue box intersecting a moved contraption cluster by `move_dir`
+function kinetica.shift_glue_boxes_in_volume(cluster, move_dir)
+    if not cluster or #cluster == 0 or not move_dir then return end
+    if not (kinetica.api and kinetica.api.contraptions and kinetica.api.contraptions.active_glue_boxes) then
+        return
+    end
+
+    local moved_boxes = {}
+    for _, wp in ipairs(cluster) do
+        local boxes = kinetica.api.contraptions.get_glue_boxes_at(wp)
+        for _, le in ipairs(boxes) do
+            if le and not moved_boxes[le] and le.object and le.object:get_luaentity() and le.minp and le.maxp then
+                moved_boxes[le] = true
+            end
+        end
+    end
+
+    for le, _ in pairs(moved_boxes) do
+        le.minp = vector.round({x = le.minp.x + move_dir.x, y = le.minp.y + move_dir.y, z = le.minp.z + move_dir.z})
+        le.maxp = vector.round({x = le.maxp.x + move_dir.x, y = le.maxp.y + move_dir.y, z = le.maxp.z + move_dir.z})
+        if le.anchor_pos then
+            le.anchor_pos = vector.round({x = le.anchor_pos.x + move_dir.x, y = le.anchor_pos.y + move_dir.y, z = le.anchor_pos.z + move_dir.z})
+        else
+            le.anchor_pos, le.anchor_name = get_first_solid(le.minp, le.maxp)
+        end
+        local _, _, center = compute_glue_bounds(le.minp, le.maxp)
+        le.object:set_pos(center)
+        apply_glue_box_visuals(le)
+        update_glue_box_parent_power(le)
+    end
+end
+
 function kinetica.create_super_glue_box(minp, maxp)
     if not kinetica.api or not kinetica.api.contraptions then return nil end
+    if not minp or not maxp then return nil end
+    local r1, r2 = vector.round(minp), vector.round(maxp)
+    local nmin = {x = math.min(r1.x, r2.x), y = math.min(r1.y, r2.y), z = math.min(r1.z, r2.z)}
+    local nmax = {x = math.max(r1.x, r2.x), y = math.max(r1.y, r2.y), z = math.max(r1.z, r2.z)}
     for self, _ in pairs(kinetica.api.contraptions.active_glue_boxes) do
         if self.object and self.object:get_luaentity() and self.minp and self.maxp then
-            if bounds_equal(self.minp, self.maxp, minp, maxp) then return self.object end
+            if bounds_equal(self.minp, self.maxp, nmin, nmax) then return self.object end
         else
             kinetica.api.contraptions.active_glue_boxes[self] = nil
         end
     end
-    local _, _, center = compute_glue_bounds(minp, maxp)
-    local obj = core.add_entity(center, GLUE_ENTITY_NAME, core.serialize({minp = minp, maxp = maxp}))
+    local _, _, center = compute_glue_bounds(nmin, nmax)
+    local anchor_pos, anchor_name = get_first_solid(nmin, nmax)
+    local obj = core.add_entity(center, GLUE_ENTITY_NAME, core.serialize({
+        minp = nmin, maxp = nmax, anchor_pos = anchor_pos, anchor_name = anchor_name
+    }))
     if obj and obj:get_luaentity() then
         local le = obj:get_luaentity()
-        le.minp, le.maxp = {x = minp.x, y = minp.y, z = minp.z}, {x = maxp.x, y = maxp.y, z = maxp.z}
+        le.minp, le.maxp = {x = nmin.x, y = nmin.y, z = nmin.z}, {x = nmax.x, y = nmax.y, z = nmax.z}
+        le.anchor_pos, le.anchor_name = anchor_pos, anchor_name
         kinetica.api.contraptions.active_glue_boxes[le] = true
         apply_glue_box_visuals(le)
         update_glue_box_parent_power(le)

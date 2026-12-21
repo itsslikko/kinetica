@@ -51,15 +51,17 @@ end
 -- A zero-overhead lookup table mapping the 24 facedir values directly to {x,y,z} Euler degrees for set_attach
 kinetica.api.math.FACEDIR_TO_EULER_DEG = {
     [0]  = {x = 0,   y = 0,   z = 0},   [1]  = {x = 0,   y = -90, z = 0},   [2]  = {x = 0,   y = 180, z = 0},   [3]  = {x = 0,   y = 90,  z = 0},
-    [4]  = {x = -90, y = 0,   z = 0},   [5]  = {x = -90, y = -90, z = 0},   [6]  = {x = -90, y = 180, z = 0},   [7]  = {x = -90, y = 90,  z = 0},
-    [8]  = {x = 90,  y = 0,   z = 0},   [9]  = {x = 90,  y = 90,  z = 0},   [10] = {x = 90,  y = 180, z = 0},   [11] = {x = 90,  y = -90, z = 0},
+    [4]  = {x = 90,  y = 0,   z = 0},   [5]  = {x = 90,  y = -90, z = 0},   [6]  = {x = 90,  y = 180, z = 0},   [7]  = {x = 90,  y = 90,  z = 0},
+    [8]  = {x = -90, y = 0,   z = 0},   [9]  = {x = -90, y = 90,  z = 0},   [10] = {x = -90, y = 180, z = 0},   [11] = {x = -90, y = -90, z = 0},
     [12] = {x = 0,   y = -90, z = -90}, [13] = {x = 0,   y = 180, z = -90}, [14] = {x = 0,   y = 90,  z = -90}, [15] = {x = 0,   y = 0,   z = -90},
     [16] = {x = 0,   y = 90,  z = 90},  [17] = {x = 0,   y = 0,   z = 90},  [18] = {x = 0,   y = -90, z = 90},  [19] = {x = 0,   y = 180, z = 90},
     [20] = {x = 180, y = 0,   z = 0},   [21] = {x = 180, y = -90, z = 0},   [22] = {x = 180, y = 180, z = 0},   [23] = {x = 180, y = 90,  z = 0},
 }
 
 function kinetica.api.math.facedir_to_euler(param2)
-    return kinetica.api.math.FACEDIR_TO_EULER_DEG[param2 or 0] or {x = 0, y = 0, z = 0}
+    local fdir = (param2 or 0) % 32
+    if fdir >= 24 then return {x = 0, y = 0, z = 0} end
+    return kinetica.api.math.FACEDIR_TO_EULER_DEG[fdir] or {x = 0, y = 0, z = 0}
 end
 
 -- Safely rotates a 3D vector by 90-degree steps along an axis
@@ -78,10 +80,14 @@ function kinetica.api.math.rotate_vector_steps(vec, axis, steps)
     return {x = x, y = y, z = z}
 end
 
--- Extracts physical "Front" and "Top" vectors from a facedir
+-- Extracts physical "Front" and "Top" vectors from a valid 0..23 facedir (safe for colorfacedir & out-of-range param2)
 function kinetica.api.math.facedir_to_vectors(param2)
-    local dir = core.facedir_to_dir(param2 or 0) or {x = 0, y = 0, z = 1}
-    local d1 = math.floor((param2 or 0) / 4) % 6
+    local fdir = (param2 or 0) % 32
+    if fdir >= 24 then
+        return {x = 0, y = 0, z = 1}, {x = 0, y = 1, z = 0}
+    end
+    local dir = core.facedir_to_dir(fdir) or {x = 0, y = 0, z = 1}
+    local d1 = math.floor(fdir / 4) % 6
     local top
     if d1 == 0 then top = {x=0, y=1, z=0}     elseif d1 == 1 then top = {x=0, y=0, z=1}
     elseif d1 == 2 then top = {x=0, y=0, z=-1}  elseif d1 == 3 then top = {x=1, y=0, z=0}
@@ -112,13 +118,16 @@ function kinetica.api.math.vectors_to_facedir(dir, top)
     return d1 * 4 + d2
 end
 
--- The master function to call during disassembly
+-- The master function to call during disassembly (preserves colorfacedir palette bits & ignores invalid 24..31 values)
 function kinetica.api.math.rotate_facedir(param2, axis, steps)
     if not param2 or not axis or steps == 0 then return param2 end
-    local dir, top = kinetica.api.math.facedir_to_vectors(param2)
-    local new_dir = kinetica.api.math.rotate_vector_steps(dir, axis, steps)
-    local new_top = kinetica.api.math.rotate_vector_steps(top, axis, steps)
-    return kinetica.api.math.vectors_to_facedir(new_dir, new_top)
+    local color_bits = math.floor(param2 / 32) * 32
+    local fdir       = param2 % 32
+    if fdir >= 24 then return param2 end
+    local dir, top = kinetica.api.math.facedir_to_vectors(fdir)
+    local new_dir  = kinetica.api.math.rotate_vector_steps(dir, axis, steps)
+    local new_top  = kinetica.api.math.rotate_vector_steps(top, axis, steps)
+    return color_bits + kinetica.api.math.vectors_to_facedir(new_dir, new_top)
 end
 
 function kinetica.api.math.mat3_mul(A, B)

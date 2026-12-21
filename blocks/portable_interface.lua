@@ -646,7 +646,149 @@ local function decide_transfer_direction(meta_a, meta_b, stores_a, stores_b, is_
     return "NONE"
 end
 
-local function move_items_between_stores(src_stores, dst_stores, max_items, fluid_only)
+
+-- =========================================================
+-- 6-SLOT GHOST ITEM FILTER & MINECLONIA-STYLE CONFIG MENU
+-- =========================================================
+local PI_FORMNAME = "kinetica:portable_interface_ui"
+local pi_open_ui  = {} -- pname -> pos
+
+local function get_pi_filter_table(meta)
+    local raw = meta and meta:get_string("pi_filter_items") or ""
+    if raw == "" then return {} end
+    local t = core.deserialize(raw)
+    return (type(t) == "table") and t or {}
+end
+
+local function save_pi_filter_table(meta, tbl)
+    meta:set_string("pi_filter_items", core.serialize(tbl or {}))
+end
+
+local function pi_item_allowed_by_meta(meta, item_name)
+    if not meta or not item_name or item_name == "" then return true end
+    local fmode = meta:get_int("pi_filter_mode") -- 0 = Whitelist, 1 = Blacklist
+    local flist = get_pi_filter_table(meta)
+    local any_set = false
+    local matched = false
+    for i = 1, 6 do
+        local f = flist[i]
+        if f and f ~= "" then
+            any_set = true
+            if f == item_name then matched = true; break end
+        end
+    end
+    if not any_set then return true end
+    return (fmode == 0) and matched or (not matched)
+end
+
+local function show_pi_filter_ui(player, pos)
+    if not player or not player:is_player() or not pos then return end
+    local node = raw_get_node(pos)
+    if not is_any_interface(node.name) then return end
+    local pname = player:get_player_name()
+    local meta  = core.get_meta(pos)
+    local mode  = meta:get_int("transfer_mode")
+    local fmode = meta:get_int("pi_filter_mode")
+    local flist = get_pi_filter_table(meta)
+    local title = is_fluid_interface(node.name) and "Portable Fluid Interface" or "Portable Storage Interface"
+
+    local fs = {
+        "formspec_version[6]",
+        "size[8.4,5.4]",
+        "no_prepend[]",
+        "bgcolor[#00000000;false]",
+        "box[0,0;8.4,5.4;#2A2A2A]",
+        "box[0.05,0.05;8.30,5.30;#FFFFFF]",
+        "box[0.11,0.11;8.24,5.24;#555555]",
+        "box[0.11,0.11;8.18,5.18;#C6C6C6]",
+        "style_type[label;font_size=*1.05]",
+        "label[0.35,0.44;", core.colorize("#1E1E1E", title), "]",
+        "box[0.30,0.78;7.80,0.04;#555555]",
+        "box[0.30,0.82;7.80,0.03;#FFFFFF]",
+
+        "style_type[button;bgcolor=#B8B8B8;textcolor=#1E1E1E;border=true]",
+        "label[0.35,1.18;", core.colorize("#4D4D4D", "Transfer Direction:"), "]",
+        "style[btn_mode;bgcolor=#D9C382;textcolor=#1E1E1E;border=true]",
+        "button[2.85,0.96;5.25,0.58;btn_mode;", core.formspec_escape(MODE_NAMES[mode] or MODE_NAMES[0]), "]",
+
+        "label[0.35,1.94;", core.colorize("#4D4D4D", "Filter Rule:"), "]",
+        "style[btn_fmode;bgcolor=", (fmode == 0) and "#A5D6A7" or "#E0A8A8", ";textcolor=#1E1E1E;border=true]",
+        "button[2.85,1.72;3.35,0.58;btn_fmode;", (fmode == 0) and "WHITELIST (Allow Only)" or "BLACKLIST (Block Listed)", "]",
+        "button[6.32,1.72;1.78,0.58;btn_clear;Clear All]",
+
+        "label[0.35,2.64;", core.colorize("#4D4D4D", "Ghost Filter Slots (Click slot while holding item to set / empty hand to clear):"), "]",
+        "box[0.32,2.92;7.76,1.46;#555555]",
+        "box[0.36,2.96;7.68,1.38;#E2E2E2]",
+    }
+
+    for i = 1, 6 do
+        local sx = 0.56 + (i - 1) * 1.24
+        local sy = 3.14
+        local fname = flist[i] or ""
+        fs[#fs + 1] = string.format("box[%.2f,%.2f;1.04,1.04;#B8B8B8]", sx, sy)
+        if fname ~= "" and core.registered_items[fname] then
+            fs[#fs + 1] = string.format("item_image_button[%.2f,%.2f;1.04,1.04;%s;fslot_%d;]",
+                sx, sy, core.formspec_escape(fname), i)
+            fs[#fs + 1] = string.format("tooltip[fslot_%d;%s (Click to change/clear)]", i, core.formspec_escape(fname))
+        else
+            fs[#fs + 1] = string.format("button[%.2f,%.2f;1.04,1.04;fslot_%d;+]", sx, sy, i)
+            fs[#fs + 1] = string.format("tooltip[fslot_%d;Click while holding an item to set filter slot %d]", i, i)
+        end
+    end
+
+    fs[#fs + 1] = "label[0.35,4.78;" .. core.colorize("#4D4D4D", "Tip: Blacklist Seeds here so crop harvesters & feeders keep seeds in their Vault!") .. "]"
+
+    pi_open_ui[pname] = vector.new(pos.x, pos.y, pos.z)
+    core.show_formspec(pname, PI_FORMNAME, table.concat(fs))
+end
+
+core.register_on_player_receive_fields(function(player, formname, fields)
+    if formname ~= PI_FORMNAME then return false end
+    local pname = player:get_player_name()
+    if fields.quit then pi_open_ui[pname] = nil; return true end
+    local pos = pi_open_ui[pname]
+    if not pos or not is_any_interface(raw_get_node(pos).name) then
+        pi_open_ui[pname] = nil; return true
+    end
+    if core.is_protected(pos, pname) then
+        core.record_protection_violation(pos, pname); return true
+    end
+
+    local meta = core.get_meta(pos)
+    local node = raw_get_node(pos)
+    if fields.btn_mode then
+        meta:set_int("transfer_mode", (meta:get_int("transfer_mode") + 1) % 3)
+        meta:set_string("locked_role", "")
+        local opp_pos = find_opposing_interface(pos, node)
+        if opp_pos then core.get_meta(opp_pos):set_string("locked_role", "") end
+    elseif fields.btn_fmode then
+        meta:set_int("pi_filter_mode", (meta:get_int("pi_filter_mode") + 1) % 2)
+    elseif fields.btn_clear then
+        save_pi_filter_table(meta, {})
+    else
+        local flist = get_pi_filter_table(meta)
+        for i = 1, 6 do
+            if fields["fslot_" .. i] then
+                local wstack = player:get_wielded_item()
+                local wname  = (wstack and not wstack:is_empty()) and wstack:get_name() or ""
+                flist[i] = wname
+                save_pi_filter_table(meta, flist)
+                break
+            end
+        end
+    end
+
+    local timer = core.get_node_timer(pos)
+    if not timer:is_started() then timer:start(CONFIG.TICK_INTERVAL) end
+    show_pi_filter_ui(player, pos)
+    return true
+end)
+
+core.register_on_leaveplayer(function(player)
+    pi_open_ui[player:get_player_name()] = nil
+end)
+
+local function move_items_between_stores(src_stores, dst_stores, max_items, fluid_only, meta_a, meta_b)
     if not has_receivable_store(dst_stores) then return 0 end
     local moved = 0
     for _, src in ipairs(src_stores) do
@@ -655,7 +797,7 @@ local function move_items_between_stores(src_stores, dst_stores, max_items, flui
             if moved >= max_items then break end
             local stack = src.inv:get_stack(src.list, idx)
             if not stack:is_empty() then
-                if not fluid_only or get_water_info(stack:get_name()) then
+                if (not fluid_only or get_water_info(stack:get_name())) and pi_item_allowed_by_meta(meta_a, stack:get_name()) and pi_item_allowed_by_meta(meta_b, stack:get_name()) then
                     local take_cnt = math.min(stack:get_count(), max_items - moved)
                     local to_move  = ItemStack(stack)
                     to_move:set_count(take_cnt)
@@ -731,9 +873,9 @@ local function interface_timer(pos, elapsed)
         local moved = 0
 
         if flow_dir == "A_TO_B" then
-            moved = move_items_between_stores(stores_a, stores_b, CONFIG.ITEMS_PER_TICK, is_fluid)
+            moved = move_items_between_stores(stores_a, stores_b, CONFIG.ITEMS_PER_TICK, is_fluid, meta, opp_meta)
         elseif flow_dir == "B_TO_A" then
-            moved = move_items_between_stores(stores_b, stores_a, CONFIG.ITEMS_PER_TICK, is_fluid)
+            moved = move_items_between_stores(stores_b, stores_a, CONFIG.ITEMS_PER_TICK, is_fluid, meta, opp_meta)
         end
 
         if moved > 0 then
@@ -797,16 +939,12 @@ end
 local function on_interface_rightclick(pos, node, clicker, itemstack, pointed_thing)
     if not clicker or not clicker:is_player() then return itemstack end
     if itemstack and kinetica.is_glue_tool and kinetica.is_glue_tool(itemstack:get_name()) then return itemstack end
-
-    local meta     = core.get_meta(pos)
-    local new_mode = (meta:get_int("transfer_mode") + 1) % 3
-    meta:set_int("transfer_mode", new_mode); meta:set_string("locked_role", "")
-
-    local opp_pos = find_opposing_interface(pos, node)
-    if opp_pos then core.get_meta(opp_pos):set_string("locked_role", "") end
-
-    core.chat_send_player(clicker:get_player_name(), "[Kinetica] Interface Mode: " .. MODE_NAMES[new_mode])
-    interface_timer(pos, 0)
+    local pname = clicker:get_player_name()
+    if core.is_protected(pos, pname) then
+        core.record_protection_violation(pos, pname)
+        return itemstack
+    end
+    show_pi_filter_ui(clicker, pos)
     return itemstack
 end
 

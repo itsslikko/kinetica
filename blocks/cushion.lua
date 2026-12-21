@@ -26,10 +26,10 @@ local CONFIG = {
     BOUNCY_LEVEL           = 35,     -- Subtle plush bounce on landing (0 = disabled)
 
     -- Seating Offsets
-    SEAT_ENTITY_Y_OFFSET   = -0.08,  -- Anchor height relative to node center
-    SEAT_ATTACH_Y          = 0.0,    -- Player attachment Y offset
-    EYE_OFFSET_FIRST       = {x = 0, y = -6, z = 0},
-    EYE_OFFSET_THIRD       = {x = 0, y = -3, z = 0},
+    SEAT_ENTITY_Y_OFFSET   = 0.0,    -- Anchor height relative to node center (cushion top crown = 0.0)
+    SEAT_ATTACH_Y          = 0.0,    -- Player attachment Y offset (0 = locked cleanly onto seat anchor)
+    EYE_OFFSET_FIRST       = {x = 0, y = -3.5, z = 0},
+    EYE_OFFSET_THIRD       = {x = 0, y = 0, z = 0},
 
     -- Features & Visuals
     ENABLE_INWORLD_REDYE   = true,   -- Right-click placed cushion with dye to recolor in place
@@ -137,19 +137,46 @@ local function find_safe_dismount_pos(seat_pos)
     return above
 end
 
+-- Rotates a local block offset by an entity's Luanti Euler rotation (Y -> X -> Z)
+local function rotate_seat_offset(off, rot)
+    if not rot or (rot.x == 0 and rot.y == 0 and rot.z == 0) then
+        return {x = off.x, y = off.y, z = off.z}
+    end
+    if vector and vector.rotate then
+        return vector.rotate(vector.new(off.x, off.y, off.z), rot)
+    end
+    -- Fallback Z -> X -> Y intrinsic (= Y -> X -> Z extrinsic) matching Luanti set_rotation
+    local x, y, z = off.x, off.y, off.z
+    local cz, sz = math.cos(rot.z), math.sin(rot.z)
+    local x1 = x * cz - y * sz
+    local y1 = x * sz + y * cz
+    local cx, sx = math.cos(rot.x), math.sin(rot.x)
+    local y2 = y1 * cx - z * sx
+    local z2 = y1 * sx + z * cx
+    local cy, sy = math.cos(rot.y), math.sin(rot.y)
+    return {
+        x = x1 * cy + z2 * sy,
+        y = y2,
+        z = -x1 * sy + z2 * cy,
+    }
+end
+
 -- ============================================================================
 -- SEAT ANCHOR ENTITY (Spawned on-demand ONLY when a player sits; never saved)
+-- Uses is_visible=true + blank.png + 1x1 scale so Luanti always snaps both the
+-- player's 3D body AND first-person camera directly onto the cushion!
 -- ============================================================================
 core.register_entity("kinetica:seat_anchor", {
     initial_properties = {
-        visual        = "sprite",
-        textures      = {"blank.png"},
-        visual_size   = {x = 0.01, y = 0.01},
-        physical      = false,
-        pointable     = false,
-        is_visible    = false,
+        visual               = "sprite",
+        textures             = {"blank.png"},
+        use_texture_alpha    = true,
+        visual_size          = {x = 1, y = 1, z = 1},
+        physical             = false,
+        pointable            = false,
+        is_visible           = true,
         collide_with_objects = false,
-        static_save   = false,
+        static_save          = false,
     },
 
     on_activate = function(self, staticdata)
@@ -172,8 +199,22 @@ core.register_entity("kinetica:seat_anchor", {
             return
         end
 
-        -- Verify cushion node still exists
-        if state.pos then
+        if state.mode == "entity" then
+            -- Follow moving contraption seat in world space so camera stays ON the cushion
+            local parent = state.entity
+            local ppos = parent and parent:get_pos()
+            if not ppos then
+                kinetica.api.seats.dismount(player)
+                return
+            end
+            local prot = parent:get_rotation()
+            local pvel = parent:get_velocity() or {x = 0, y = 0, z = 0}
+            local roff = rotate_seat_offset(state.local_offset or {x = 0, y = 0, z = 0}, prot)
+            local wpos = {x = ppos.x + roff.x, y = ppos.y + roff.y, z = ppos.z + roff.z}
+            self.object:set_pos(wpos)
+            self.object:set_velocity(pvel)
+        elseif state.pos then
+            -- Verify static cushion node still exists
             local node = core.get_node_or_nil(state.pos)
             if not node or not kinetica.api.seats.is_seat(node.name) then
                 kinetica.api.seats.dismount(player)
@@ -274,6 +315,9 @@ function kinetica.api.seats.dismount(player, skip_teleport)
     end
 
     local exit_pos = state.pos
+    if not exit_pos and state.anchor and state.anchor:get_pos() then
+        exit_pos = vector.round(state.anchor:get_pos())
+    end
 
     -- Clean up tracking tables first
     if state.pos_hash and seated_by_pos[state.pos_hash] == pname then
@@ -353,6 +397,7 @@ function kinetica.api.seats.sit_on_node(player, pos)
     }
     seated_by_pos[ph] = pname
 
+    player:set_pos(anchor_pos)
     player:set_attach(anchor, "", {x = 0, y = CONFIG.SEAT_ATTACH_Y, z = 0}, {x = 0, y = 0, z = 0}, true)
     player:set_eye_offset(CONFIG.EYE_OFFSET_FIRST, CONFIG.EYE_OFFSET_THIRD)
     apply_sit_pose(player)
@@ -384,22 +429,43 @@ function kinetica.api.seats.transfer_to_entity(player, target_entity, local_offs
     end
 
     local off = local_offset or {x = 0, y = 0, z = 0}
-    local attach_pos = {
-        x = off.x * 10,
-        y = (off.y + CONFIG.SEAT_ENTITY_Y_OFFSET) * 10,
-        z = off.z * 10,
+    local seat_local = {
+        x = off.x or 0,
+        y = (off.y or 0) + CONFIG.SEAT_ENTITY_Y_OFFSET,
+        z = off.z or 0,
     }
-    local attach_rot = {x = 0, y = yaw_deg or 0, z = 0}
+
+    local ppos = target_entity:get_pos()
+    if not ppos then return false end
+    local roff = rotate_seat_offset(seat_local, target_entity:get_rotation())
+    local wpos = {x = ppos.x + roff.x, y = ppos.y + roff.y, z = ppos.z + roff.z}
+
+    local anchor = core.add_entity(wpos, "kinetica:seat_anchor")
+    if not anchor then return false end
+
+    local yaw = player:get_look_horizontal() or 0
+    anchor:set_yaw(yaw)
+    local pvel = target_entity:get_velocity()
+    if pvel then anchor:set_velocity(pvel) end
+
+    local luaent = anchor:get_luaentity()
+    if luaent then
+        luaent._pname = pname
+        luaent._age = 0
+    end
 
     seated_by_player[pname] = {
-        mode       = "entity",
-        entity     = target_entity,
-        callbacks  = callbacks,
-        prev_eye_1 = prev_eye_1,
-        prev_eye_3 = prev_eye_3,
+        mode         = "entity",
+        entity       = target_entity,
+        anchor       = anchor,
+        local_offset = seat_local,
+        callbacks    = callbacks,
+        prev_eye_1   = prev_eye_1,
+        prev_eye_3   = prev_eye_3,
     }
 
-    player:set_attach(target_entity, "", attach_pos, attach_rot, true)
+    player:set_pos(wpos)
+    player:set_attach(anchor, "", {x = 0, y = CONFIG.SEAT_ATTACH_Y, z = 0}, {x = 0, y = yaw_deg or 0, z = 0}, true)
     player:set_eye_offset(CONFIG.EYE_OFFSET_FIRST, CONFIG.EYE_OFFSET_THIRD)
     apply_sit_pose(player)
     return true

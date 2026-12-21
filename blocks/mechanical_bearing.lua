@@ -26,6 +26,7 @@ local CONFIG = {
 }
 
 local IDLE_NAME = "kinetica:mechanical_bearing"
+local chunk_load_grace = {} -- node_hash -> gametime until Mode 0 auto-disassemble is paused
 
 local PLACE_MODES = {
     [0] = "Always Place when Stopped",
@@ -417,14 +418,19 @@ local function disassemble_bearing(pos, node, player, drop_all_on_dig, oldmeta_f
         or  core.deserialize(raw_blocks) or {}
     local saved_glues  = core.deserialize(raw_glues) or {}
 
-    B.place_back_contraption(pos, front_axis, cur_angle, saved_blocks, saved_glues, drop_all_on_dig)
-
+    -- Clear assembled metadata FIRST (atomic disassembly: prevents relog duplication even if a block errors)
     if not drop_all_on_dig then
         meta:set_int("bearing_assembled", 0)
         meta:set_string("bearing_blocks", "")
         meta:set_string("bearing_glues",  "")
+        meta:set_float("bearing_angle", 0)
         meta:set_int("block_count", 0)
         meta:set_int("actor_count", 0)
+    end
+
+    B.place_back_contraption(pos, front_axis, cur_angle, saved_blocks, saved_glues, drop_all_on_dig)
+
+    if not drop_all_on_dig then
         if kinetica.api.sound then
             kinetica.api.sound.play_once("default_place_node_hard", {pos = pos, gain = 0.55, pitch = 0.80, max_hear_distance = 16})
         end
@@ -546,6 +552,7 @@ local function bearing_timer(pos, elapsed)
                     assembled_key = "bearing_assembled",
                     blocks_key    = "bearing_blocks",
                     enable_actors = true,
+                    initial_angle = meta:get_float("bearing_angle") or 0,
                     owner         = meta:get_string("owner"),
                 })
             end
@@ -554,7 +561,8 @@ local function bearing_timer(pos, elapsed)
             ple.target_speed = target_spd
         end
 
-        if not powered then
+        local in_grace = (chunk_load_grace[core.hash_node_position(pos)] or 0) > now
+        if not powered and not in_grace then
             local mode = meta:get_int("place_mode")
             if mode == 0 then
                 disassemble_bearing(pos, node, nil, false)
@@ -691,6 +699,7 @@ core.register_lbm({
     nodenames         = {"group:mechanical_bearing"},
     run_at_every_load = true,
     action = function(pos)
+        chunk_load_grace[core.hash_node_position(pos)] = math.floor(core.get_gametime()) + 2
         local timer = core.get_node_timer(pos)
         if not timer:is_started() then timer:start(CONFIG.TICK_INTERVAL) end
     end,

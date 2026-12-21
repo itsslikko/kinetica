@@ -185,6 +185,67 @@ local function get_vault_cluster(start_pos)
 end
 kinetica.get_vault_cluster = get_vault_cluster
 
+-- Inserts `stack` into the entire connected Item Vault cluster; returns leftover ItemStack
+function kinetica.vault_insert_stack(pos, stack)
+    local st = ItemStack(stack)
+    if st:is_empty() then return st end
+    local cluster = get_vault_cluster(pos)
+    for _, entry in ipairs(cluster) do
+        if entry.inv:room_for_item("main", st) then
+            st = entry.inv:add_item("main", st)
+            if st:is_empty() then return st end
+        end
+    end
+    return st
+end
+
+-- Pulls up to `max_count` matching items from the entire connected Item Vault cluster
+function kinetica.vault_take_matching(pos, match_fn, max_count)
+    max_count = math.max(1, max_count or 1)
+    local cluster = get_vault_cluster(pos)
+    local taken_name = nil
+    local taken_cnt  = 0
+
+    for _, entry in ipairs(cluster) do
+        local sz = entry.inv:get_size("main")
+        for i = 1, sz do
+            local st = entry.inv:get_stack("main", i)
+            if not st:is_empty() then
+                local iname = st:get_name()
+                local ok = false
+                if taken_name then
+                    ok = (iname == taken_name)
+                elseif type(match_fn) == "function" then
+                    ok = match_fn(iname, st)
+                elseif type(match_fn) == "string" and match_fn ~= "" then
+                    ok = (iname == match_fn)
+                else
+                    ok = true
+                end
+                if ok then
+                    local need = max_count - taken_cnt
+                    local take = math.min(need, st:get_count())
+                    if take > 0 then
+                        taken_name = iname
+                        st:take_item(take)
+                        entry.inv:set_stack("main", i, st)
+                        taken_cnt = taken_cnt + take
+                        if taken_cnt >= max_count then
+                            return ItemStack(taken_name .. " " .. taken_cnt)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if taken_name and taken_cnt > 0 then
+        return ItemStack(taken_name .. " " .. taken_cnt)
+    end
+    return ItemStack("")
+end
+
+
 -- =========================================================
 -- EXTRACTION HELPER & MULTI-BLOCK POOLING
 -- =========================================================

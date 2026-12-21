@@ -156,6 +156,12 @@ local function read_target_fill(pos, param2, measure_mode)
         return 0, "None", "No Target"
     end
 
+    -- 0. Speedometer & Stressometer Gauges (0..100% RPM or KU Stress!)
+    if kinetica.is_any_gauge and kinetica.is_any_gauge(tname) and kinetica.get_gauge_reading then
+        local pct, lbl, detail = kinetica.get_gauge_reading(tpos, tnode)
+        return pct, lbl, detail
+    end
+
     -- 1. Multi-Block Item Vault
     if kinetica.is_item_vault and kinetica.is_item_vault(tname) then
         if measure_mode == "fluid" then return 0, "Item Vault", "0% (No Fluid)" end

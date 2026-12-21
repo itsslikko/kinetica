@@ -194,12 +194,17 @@ local GUIDE_PAGES = {
         {
             id = "kinetica:deployer",
             name = "Mechanical Deployer",
-            desc = "A brass-cased mechanical hand that automates player interactions in front of it (places blocks, fills/empties buckets, shears sheep & leaves, right-clicks blocks, and attacks mobs).\n\nControls:\n• Right-Click with an item to place it in the Deployer\'s hand; Right-Click empty-handed to take it back.\n• Rides on Piston and Bearing contraptions, routing drops into glued Vaults or Chests."
+            desc = "A Create-style mechanical Brass Hand that automates player actions in front of it, auto-refilling from adjacent or glued Item Vaults & Chests.\n\nModes (Right-Click with Kinetica Wrench to switch):\n• Use Mode (Pointing Hand): Places blocks, plants seeds & saplings, feeds & breeds animals, fills/empties buckets, shears sheep & leaves, and right-clicks blocks.\n• Attack Mode (Clenched Fist): Attacks mobs using the held weapon or bare fist and routes drops into glued storage.\n\nControls:\n• Right-Click with item: Place / swap item in hand (empty hand takes it back).\n• Sneak + Right-Click (empty hand): Open Ghost Filter & Mode menu so the Deployer only pulls & deploys the filtered item from Item Vaults!"
         },
         {
-            id = "kinetica:feeder",
-            name = "Mechanical Feeder",
-            desc = "Automates farming and breeding in a 3x3 zone.\n\nFunctions:\n1. Tills dirt if supplied with a Hoe.\n2. Plants crops/saplings from its Seed Bank.\n3. Harvests mature crops into its Profit Bins.\n4. Feeds animals their favorite food to breed them!"
+            id = "kinetica:mechanical_harvester",
+            name = "Mechanical Harvester",
+            desc = "A contraption-mounted spiked roller that sweeps mature crops without consuming kinetic stress (0 KU).\n\nHow it works:\n• Mount with Super Glue onto a Mechanical Bearing or Mechanical Piston.\n• Harvests mature Wheat, Carrots, Potatoes, Beetroot, Nether Wart, Sweet Berries, Sugar Cane & Bamboo.\n• Automatically replants stage 1 for free and routes all drops straight into glued Item Vaults or Chests!"
+        },
+        {
+            id = "kinetica:mechanical_plough",
+            name = "Mechanical Plough",
+            desc = "A contraption-mounted curved iron ploughshare blade (0 KU).\n\nHow it works:\n• Mount with Super Glue onto a Mechanical Bearing or Mechanical Piston.\n• Tills dirt, grass, and paths into farmland automatically (no Hoe needed!).\n• Cleanly clears snow layers, tall grass, flowers, torches, carpets & rails into glued Item Vaults.\n• Gently bumps mobs, players & dropped items without dealing damage!"
         },
     },
     ["Components & Materials"] = {
@@ -254,12 +259,27 @@ local GUIDE_PAGES = {
             desc = "Wear in your Head Armor slot (or Right-Click in hand) to view live RPM, KU stress pools, boiler levels, filter states, and Item Vault contents.\n\nHelmet Compatibility:\n• Attach: Craft ANY Helmet + Engineer's Glasses (shapeless) to fuse them together—keeps all durability, enchantments, and trims!\n• Detach: Place an upgraded Helmet alone in any crafting grid to pop the Engineer's Glasses back off."
         },
         {
+            id = "kinetica:wrench",
+            name = "Kinetica Wrench",
+            desc = "A universal brass engineering tool for rotating, flipping, and dismantling Kinetica machines.\n\nControls:\n• Left-Click: Rotate, Flip, or Twist any Kinetica block (even blocks with Right-Click menus!).\n• Right-Click: Rotate non-UI Kinetica blocks and standard facedir blocks.\n• Sneak + Right-Click: Instant-Dismantle any Kinetica block straight into your inventory."
+        },
+        {
+            id = "kinetica:brass_hand",
+            name = "Brass Hand",
+            desc = "Articulated brass mechanical hand crafted from 1x Andesite Alloy and 4x Brass Sheets. Core component for crafting the Mechanical Deployer."
+        },
+        {
             id = "kinetica:whisk",
             name = "Whisk",
             desc = "Multi-bladed steel mixing head used to craft the Mechanical Mixer."
         },
     },
     ["Contraptions & Assembly"] = {
+        {
+            id = "kinetica:cart_assembler",
+            name = "Cart Assembler",
+            desc = "Assembles Super Glued blocks directly onto vanilla Minecarts rolling on Mineclonia Rails!\n\nHow it works:\n• Right-Click any vanilla Rail to wrap it with a Cart Assembler.\n• Powered by Redstone: Passing Minecarts pick up Super Glued blocks built above the assembler.\n• Unpowered: Passing Minecart Contraptions disassemble cleanly back into solid blocks.\n\nControls:\n• Wrench + Right-Click Assembler: Toggle Rotate with Cart / Lock Rotation.\n• Wrench + Sneak + Right-Click Contraption: Pick up the entire Minecart Contraption as a single item!"
+        },
         {
             id = "kinetica:mechanical_bearing",
             name = "Mechanical Bearing",
@@ -269,6 +289,56 @@ local GUIDE_PAGES = {
             id = "kinetica:windmill_sail",
             name = "Windmill Sail",
             desc = "A lightweight timber-and-canvas sail that automatically chains together on a Windmill Bearing without needing Super Glue on every sail.\n\nGenerates +64 KU per sail (minimum 8 sails required)."
+        },
+        {
+            id = "kinetica:rope",
+            name = "Normal Rope",
+            desc = "Climbable braided rope with gravity unspooling and tension physics.\n\nFeatures:\n• Climb up and down like a ladder.\n• Place under any ceiling or Rope Anchor to smoothly unspool downward.\n• Breaking any segment snaps all rope hanging below it.\n• Drag between 2 Rope Anchors for sagging ropes, or Sneak + Right-Click to reel back in.\n• Used to craft the Rope Pulley."
+        },
+        {
+            id = "kinetica:steel_rope",
+            name = "Steel Rope",
+            desc = "High-tensile forged steel cable for Elevator Pulleys and Zipline networks!\n\nRiding Steel Ropes:\n• Wrench Slide (Downhill Only): Hold a Kinetica Wrench and Right-Click a sloped Steel Rope to slide downhill with gravity.\n• Zipline Motor (Powered): Hold a fueled Zipline Motor to climb uphill, cross flat lines, reverse with W/S, and switch junctions with W/A/S/D!"
+        },
+        {
+            id = "kinetica:rope_anchor",
+            name = "Rope Anchor",
+            desc = "A heavy forged-iron hook that mounts on walls, ceilings, or floors.\n\nControls:\n• Right-Click Anchor A -> Right-Click Anchor B with Normal Rope or Steel Rope to drag a catenary span.\n• Sneak + Right-Click with Rope to drop a vertical hanging rope straight down.\n• Right-Click (empty hand) to launch on an attached Steel Rope Zipline.\n• Sneak + Right-Click (empty hand) to reel hanging ropes back into your inventory."
+        },
+        {
+            id = "kinetica:zipline_motor_empty",
+            name = "Empty Zipline Motor",
+            desc = "Unfueled Microchip-controlled motorized Steel Rope trolley.\n\nHow to Fuel:\nPlace on a Depot or Belt 2 blocks below a Spout filled with 1,000 mL of Lava to charge it into a Zipline Motor (~600 blocks of travel)!"
+        },
+        {
+            id = "kinetica:zipline_motor",
+            name = "Zipline Motor",
+            desc = "A Lava-fueled motorized trolley for Steel Rope networks (~600 blocks of travel per 1,000 mL Lava fill).\n\nControls:\n• Right-Click any Steel Rope or Rope Anchor to latch on.\n• W / S: Drive forward or reverse — climbs steep uphill slopes & crosses flat spans!\n• Auto-Brake: Releasing W/S holds your spot on the cable with zero fuel burn.\n• W / A / S / D at Multi-Span Rope Anchors: Seamlessly switch onto any connected Steel Rope branch!\n• Refill: Place a partially used Zipline Motor under a Lava Spout anytime to top it back up to 100%."
+        },
+        {
+            id = "kinetica:rope_pulley",
+            name = "Rope Pulley",
+            desc = "An Andesite 3D vertical winch that smoothly lowers (CW) and raises (CCW) Super Glued contraptions up to 96 blocks deep.\n\nFeatures:\n• Strict Super Glue-only attachment — never snatches gears or shafts off your factory wall.\n• Unbreakable parked rope & magnet.\n• Supports Luxury Cushions, Sliding Doors, Trapdoors, and vanilla doors!"
+        },
+        {
+            id = "kinetica:elevator_pulley",
+            name = "Elevator Pulley",
+            desc = "A Brass smooth multi-floor smart elevator with zero overshoot and automatic Sliding Door control.\n\nSetup:\n1. Super Glue an Elevator Control anywhere inside your cabin (facing the shaft wall).\n2. Place Redstone Contacts on the shaft wall facing it at each floor.\n3. Power the Elevator Pulley from either side (Min 8 RPM in any direction).\n4. Right-Click the Elevator Control inside the cabin to pick/rename floors—or wire a hallway Button to any floor's Redstone Contact to summon the elevator!"
+        },
+        {
+            id = "kinetica:elevator_control",
+            name = "Elevator Control",
+            desc = "Standalone Brass cabin sensor & floor control panel for the Elevator Pulley.\n\nHow it works:\n• Place anywhere inside a Super Glued elevator cabin facing the shaft wall.\n• Automatically detects wall Redstone Contacts in that vertical column as Floors.\n• Right-Click (parked OR while riding!) to select or rename floors."
+        },
+        {
+            id = "kinetica:andesite_door",
+            name = "Sliding Doors (Andesite / Brass / Glass)",
+            desc = "Sleek 2-block Create-style sliding doors that slide cleanly aside without clipping.\n\nElevator Integration:\n• Automatically slide closed before an Elevator Pulley departs, and automatically slide open (along with hallway doors!) upon arriving at a floor.\n• Also open/close via Right-Click or Redstone."
+        },
+        {
+            id = "kinetica:andesite_trapdoor",
+            name = "Industrial Trapdoors (Andesite / Brass)",
+            desc = "Heavy-duty 1-block hatches for quarry shafts, factory floors, and elevator roof hatches.\n\nControls:\n• Right-Click or Redstone to toggle open/closed.\n• Rides cleanly on Rope Pulleys & Elevator Pulleys."
         },
         {
             id = "kinetica:mechanical_piston",
@@ -366,6 +436,16 @@ local GUIDE_PAGES = {
             id = "kinetica:rose_quartz_lamp",
             name = "Rose Quartz Lamp",
             desc = "A self-latching, mutually-exclusive indicator lamp that works like a mechanical radio button.\n\nHow it works:\n• Pulsing or Right-Clicking one Rose Quartz Lamp turns it ON (15 Redstone output) and automatically turns OFF all other touching Rose Quartz Lamps in the group.\n• Ideal for elevator floor displays, factory mode indicators & compact state memory."
+        },
+        {
+            id = "kinetica:speedometer",
+            name = "Speedometer",
+            desc = "A 0 KU inline 3D dial gauge that displays live shaft RPM on both front and back faces with a smoothly animated needle.\n\nAutomation:\n• Emits 0-15 Analog Redstone proportional to speed (0–512 RPM).\n• Pairs directly with Threshold Switches and Redstone Links!"
+        },
+        {
+            id = "kinetica:stressometer",
+            name = "Stressometer",
+            desc = "A 0 KU inline 3D dial gauge that displays live kinetic network stress % (Used KU / Supply KU) on both faces.\n\nAutomation:\n• Vibrates in the red zone when the network is Overstressed!\n• Emits 0-15 Analog Redstone and pairs with Threshold Switches to automatically fire backup Steam Turbines when stress spikes."
         },
         {
             id = "kinetica:analog_lever",
@@ -524,17 +604,19 @@ local function collect_recipes_for_item(item_id)
     if R and R.spouting then
         for iname, by_fluid in pairs(R.spouting) do
             for fid, rdef in pairs(by_fluid) do
-                local ost = ItemStack(rdef.output or "")
-                if ost:get_name() == item_id then
-                    out[#out + 1] = {
-                        kind       = "machine",
-                        title      = "Spout (" .. tostring(rdef.amount or 250) .. " mL " .. fluid_label(fid) .. ")",
-                        machine    = "kinetica:spout",
-                        inputs     = {{item = iname, count = 1}},
-                        note       = string.format("+ %d mL %s", rdef.amount or 250, fluid_label(fid)),
-                        output_id  = ost:get_name(),
-                        output_cnt = ost:get_count(),
-                    }
+                if not rdef.require_wear then
+                    local ost = ItemStack(rdef.output or "")
+                    if ost:get_name() == item_id then
+                        out[#out + 1] = {
+                            kind       = "machine",
+                            title      = "Spout (" .. tostring(rdef.amount or 250) .. " mL " .. fluid_label(fid) .. ")",
+                            machine    = "kinetica:spout",
+                            inputs     = {{item = iname, count = 1}},
+                            note       = string.format("+ %d mL %s", rdef.amount or 250, fluid_label(fid)),
+                            output_id  = ost:get_name(),
+                            output_cnt = ost:get_count(),
+                        }
+                    end
                 end
             end
         end
